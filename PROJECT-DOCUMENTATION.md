@@ -366,7 +366,59 @@ instrumentation tests.
 
 **On-device results:**
 
-<!-- MATRIX -->
+Measured on 2026-12-24 with a debuggable build of this source, on Android emulators (64-bit ARM
+system images on an Apple Silicon Mac), one fresh emulator per Android version.
+Each run installed the app, let it download its tools, then sent four builds through the build node
+over adb (Android Debug Bridge) and compared every returned file's SHA-256 checksum with the one the
+node reported. Times are whole builds as the sender sees them, upload and download included.
+
+| Android | API level | Tool setup | First build | Repeat build | Gradle 9 project | Release build (R8) | App crashes |
+|---|---|---|---|---|---|---|---|
+| 9 | 28 | 31 s | 140 s | 13 s | 88 s | 55 s | 0 |
+| 10 | 29 | 36 s | 142 s | 17 s | 99 s | 68 s | 0 |
+| 11 | 30 | 18 s | 86 s | 14 s | 78 s | 69 s | 0 |
+| 12 | 31 | 32 s | 131 s | 16 s | 102 s | 61 s | 0 |
+| 12L | 32 | 37 s | 115 s | 21 s | 124 s | 81 s | 0 |
+| 13 | 33 | 32 s | 126 s | 17 s | 124 s | 66 s | 0 |
+| 14 | 34 | 66 s | 167 s | 21 s | 114 s | 61 s | 0 |
+| 15 | 35 | 26 s | 105 s | 11 s | 80 s | 56 s | 0 |
+| 16 | 36 | 32 s | 116 s | 11 s | 80 s | 50 s | 0 |
+| 17 (preview) | 37.2 | 49 s | 136 s | 26 s | 96 s | 76 s | 0 |
+
+- **First build / Repeat build:** a small Kotlin app (Android Gradle Plugin 8.7.3, Gradle 8.11.1,
+  compileSdk 35), `assembleDebug`, sent twice under the same project key. The first run downloads
+  Gradle, the Android platform and the project's libraries; the repeat run reuses them.
+- **Gradle 9 project:** the same app on Android Gradle Plugin 9.4.1, Gradle 9.7.1, compileSdk 36.
+- **Release build (R8):** `assembleRelease` of the first project, with code shrinking.
+- **App crashes:** `FATAL EXCEPTION` lines in the device log for the whole run.
+
+Every returned file matched its checksum on every version. Android 9 uses the direct start path for
+the tools; Android 10 and later use the system linker path. Both are covered above.
+
+Further checks, run on Android 14 and Android 15:
+
+| Check | Result |
+|---|---|
+| Project with two product flavors: `assembleFreeDebug` | 1 package returned (the free one) |
+| Same project: `assembleDebug` | 2 packages returned (free and paid) |
+| Task that produces no package (`help`) | Reported as failed, with the reason |
+| Project with `buildSrc` and an included build | Builds; each nested build gets its own output folder |
+| Platform override to 36 on a compileSdk 35 project | Returned package reports compileSdk 36 |
+| Platform override to 34 on the same project | Fails in Gradle (its libraries need 35): expected, the reason is in the build log |
+| Build without a project key | Succeeds in a folder of its own |
+| `start` sent twice for one job | One accepted, one refused |
+| Cancel at once, and cancel 6 seconds in | Cancelled both times, no tool programs left running |
+| Build straight after a cancel | Succeeds |
+| Install over the published 1.1.14 (Android 14) | Installs, opens, builds; no crash |
+
+Earlier in the same work, on Android 16: bad input (not a ZIP, no Gradle project, bad task name) is
+refused with a reason; a second job waits in the queue; cancelling a waiting job leaves the running
+one alone; a build sent while the app was closed and without the battery exemption still finished.
+
+**Not tested:** any real phone or tablet (emulators only); 32-bit processors (see Known Issues);
+x86 processors; a FleetGuardian caller signed with the fleet key (the test caller was the adb
+shell, which only a debuggable build accepts); saving to a picked folder, the notification prompt and
+the refusal to update tools during a build (these were compiled and reviewed, not driven by hand).
 
 **By hand.** On a debuggable build, the build node can be driven with the commands in
 [docs/BUILD-NODE-CONTRACT.md](docs/BUILD-NODE-CONTRACT.md). Watch a build with
