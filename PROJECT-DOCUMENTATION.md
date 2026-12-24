@@ -40,8 +40,9 @@ Only Gradle projects are supported. Any other ZIP is refused with a message sayi
   28 to 37, and packaging for all four Android processor types.
 - 1.2.0 removes the single-file compile path for projects without Gradle, and the keystore controls.
 - On-device results are in the table under Testing.
-- **The other two halves of the build node do not exist yet** (the FleetGuardian side and the fleet
-  server side); see Known Issues / TODO.
+- **The other two halves of the build node were built on 2026-12-24** (FleetGuardian 0.5.72 and the
+  fleet server routes), tested together on an emulator. The server routes still have to be deployed;
+  see Known Issues / TODO.
 - 22 unit tests. There is no automated build service: the repository has no `.github/workflows/`.
 
 ## Technical Requirements
@@ -286,8 +287,10 @@ install runs and shows the notification.
   names.
 - **Other apps on the device, through the build node** (`com.androidcompiler.buildnode`):
   FleetGuardian, and apps signed with the same key as this one. See
-  [docs/BUILD-NODE-CONTRACT.md](docs/BUILD-NODE-CONTRACT.md). The sending side in FleetGuardian and
-  the dispatching side in the fleet server (Jarvis) are separate repositories and are not built yet.
+  [docs/BUILD-NODE-CONTRACT.md](docs/BUILD-NODE-CONTRACT.md). The sending side is in FleetGuardian
+  (0.5.72 and later, `docs/build-node/BUILD-NODE-SENDER.md` there); the dispatching side is in the
+  fleet server (Jarvis) repository (`jarvis-server/docs/build-node/CONTRACT.md`, routes under
+  `/api/v1/buildnode`, sender `jarvis-server/tools/fleet-build.py`).
 - **FleetGuardian's health provider**: receives this app's crash and error reports (next section).
 - **Android system**: package installer (through `FileProvider`), document pickers and document
   access, clipboard, foreground service, battery optimisation setting, `PerformanceHintManager`.
@@ -434,10 +437,12 @@ Watch a build with `adb logcat -s ACBuild`.
 
 ## Known Issues / TODO
 
-- **The build node has no sender yet.** The FleetGuardian side that sends a project and brings the
-  result back, and the fleet server (Jarvis) side that dispatches builds to a device, are separate
-  repositories and are not built. Until they exist, the build node can be driven only from this app
-  or over adb (Android Debug Bridge) on a debuggable build, with `tools/buildnode.py`.
+- **The sender is built but not in service yet.** FleetGuardian 0.5.72 sends a project to this app
+  and brings the result back, and the fleet server (Jarvis) has the routes that hand builds to a
+  device. On 2026-12-24 the server routes were on its default branch but not deployed, so until that
+  deploy the build node can be driven only from this app or over adb (Android Debug Bridge) on a
+  debuggable build, with `tools/buildnode.py`. The pair was tested on an emulator with debug-signed
+  builds; fleet-signed builds on a real phone were not.
 - **32-bit is not proven on a device.** The `armeabi-v7a` launcher is built and packaged but
   could not be run on the development Mac, whose emulators run `arm64-v8a` only. 32-bit support is
   verified by build and static checks only.

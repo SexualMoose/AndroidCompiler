@@ -338,9 +338,12 @@ adb shell content read --uri $URI/jobs/<id>/artifact/app-debug.apk > out.apk
 adb shell content call --uri $URI --method delete --arg <id>
 ```
 
-## Not built yet
+## The sending side
 
-The FleetGuardian side (sending a project and bringing the result back) and the fleet server
-(Jarvis) side (dispatching builds to a device) live in separate repositories and do not exist yet.
-Until they do, the build node can be driven only from this app itself or over adb (Android Debug
-Bridge) on a debuggable build.
+The FleetGuardian side (sending a project and bringing the result back) is in FleetGuardian 0.5.72
+and later: `docs/build-node/BUILD-NODE-SENDER.md` in that repository. The fleet server (Jarvis) side
+(handing builds to a device) is in its repository: `jarvis-server/docs/build-node/CONTRACT.md`, the
+routes under `/api/v1/buildnode` and the command-line sender `jarvis-server/tools/fleet-build.py`.
+Both were written on 2026-12-24; the server routes work once they are deployed. Without them the
+build node can be driven from this app itself or over adb (Android Debug Bridge) on a debuggable
+build.

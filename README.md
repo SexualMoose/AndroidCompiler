@@ -35,8 +35,9 @@ follow the build and read back the result. Only apps signed with the same key as
 FleetGuardian signed with the fleet key, are accepted. Turn it off in Settings ▸ Build node ▸ "Accept
 builds from FleetGuardian".
 
-Interface: [docs/BUILD-NODE-CONTRACT.md](docs/BUILD-NODE-CONTRACT.md). The FleetGuardian and fleet
-server sides that would use it are separate repositories and are not built yet.
+Interface: [docs/BUILD-NODE-CONTRACT.md](docs/BUILD-NODE-CONTRACT.md). The sending side is in FleetGuardian
+(0.5.72 and later) and the fleet server; the server routes were written on 2026-12-24 and work only
+once they are deployed there.
 
 ## Crash and error reports
 
