@@ -420,16 +420,22 @@ x86 processors; a FleetGuardian caller signed with the fleet key (the test calle
 shell, which only a debuggable build accepts); saving to a picked folder, the notification prompt and
 the refusal to update tools during a build (these were compiled and reviewed, not driven by hand).
 
-**By hand.** On a debuggable build, the build node can be driven with the commands in
-[docs/BUILD-NODE-CONTRACT.md](docs/BUILD-NODE-CONTRACT.md). Watch a build with
-`adb logcat -s ACBuild`.
+**By hand.** On a debuggable build, `tools/buildnode.py` sends a project over adb (Android Debug
+Bridge), waits and fetches the result:
+
+```bash
+python3 tools/buildnode.py <device> build project.zip my-project assembleDebug
+```
+
+The single commands behind it are in [docs/BUILD-NODE-CONTRACT.md](docs/BUILD-NODE-CONTRACT.md).
+Watch a build with `adb logcat -s ACBuild`.
 
 ## Known Issues / TODO
 
 - **The build node has no sender yet.** The FleetGuardian side that sends a project and brings the
   result back, and the fleet server (Jarvis) side that dispatches builds to a device, are separate
   repositories and are not built. Until they exist, the build node can be driven only from this app
-  or over adb (Android Debug Bridge) on a debuggable build.
+  or over adb (Android Debug Bridge) on a debuggable build, with `tools/buildnode.py`.
 - **32-bit is not proven on a device.** The `armeabi-v7a` launcher is built and packaged but
   could not be run on the development Mac, whose emulators run `arm64-v8a` only. 32-bit support is
   verified by build and static checks only.
@@ -496,8 +502,10 @@ the refusal to update tools during a build (these were compiled and reviewed, no
 - **Who may use the build node.** The provider is exported, and every call and file open checks the
   caller in code: this app itself, apps signed with the same certificate, and FleetGuardian by
   package name plus signing certificate (`FleetReporter.RECEIVER_CERT_SHA256`). The adb (Android
-  Debug Bridge) shell and root are accepted only on a debuggable build. Everyone else gets a
-  `SecurityException`. The keep-alive service is guarded by the signature permission
+  Debug Bridge) shell and root are accepted only on a debuggable build. **The build the fleet store
+  publishes is a debuggable one** (the fleet builds `assembleDebug` and signs it with the fleet key),
+  so on fleet devices anyone with adb access to the device can send builds; adb access to a
+  debuggable app already allows reading its data. Everyone else gets a `SecurityException`. The keep-alive service is guarded by the signature permission
   `com.androidcompiler.permission.BUILD_NODE`.
 - **Off switch.** Settings ▸ Build node. Off refuses new jobs; existing ones can still be read,
   cancelled and deleted. It is on by default.
