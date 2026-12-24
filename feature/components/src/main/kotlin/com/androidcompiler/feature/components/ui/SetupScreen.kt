@@ -23,6 +23,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -37,6 +38,7 @@ import com.androidcompiler.core.ui.theme.LocalSpacing
 @Composable
 fun SetupScreen(
     onSetupComplete: () -> Unit,
+    onOpenErrorLog: () -> Unit,
     viewModel: ComponentsViewModel = hiltViewModel()
 ) {
     val components by viewModel.components.collectAsStateWithLifecycle()
@@ -193,5 +195,8 @@ fun SetupScreen(
                 }
             }
         }
+
+        // Settings is out of reach until setup is done, so the log's switch is here too.
+        TextButton(onClick = onOpenErrorLog) { Text("Crash and error log") }
     }
 }

@@ -4,6 +4,7 @@ import android.content.Context
 import com.androidcompiler.core.common.model.ComponentStatus
 import com.androidcompiler.core.common.model.ComponentType
 import com.androidcompiler.core.common.model.ToolchainComponent
+import com.androidcompiler.core.common.util.ErrorLog
 import com.androidcompiler.network.ChunkedDownloader
 import com.androidcompiler.toolchain.jdk.TermuxJdkInstaller
 import com.androidcompiler.toolchain.registry.ToolchainRegistry
@@ -114,6 +115,7 @@ class ComponentDownloadManager @Inject constructor(
                 return@withContext Result.success(targetFile)
             } catch (e: Exception) {
                 lastError = e
+                ErrorLog.error("Toolchain", "component download failed", e)
                 // Try next source
             }
         }

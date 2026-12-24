@@ -34,7 +34,7 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlin.system.exitProcess
 
 /**
- * FleetReporter 1.1: crashes, freezes (ANRs), errors and warnings for FleetGuardian on the same phone (dev hub
+ * FleetReporter 1.2: crashes, freezes (ANRs), errors and warnings for FleetGuardian on the same phone (dev hub
  * contract, section 6). Copy-in: one file, no dependencies, no permissions, minSdk 23. No public call throws.
  * See docs/fleet-reporter/README.md in the FleetGuardian repo.
  *
@@ -55,7 +55,7 @@ import kotlin.system.exitProcess
  */
 object FleetReporter {
     /** This file's version. The fleet rollout looks for "FleetReporter/<VERSION>" in every built APK. */
-    const val VERSION = "1.1"
+    const val VERSION = "1.2"
 
     // FleetGuardian's HealthReportProvider: call("report_issue", null, extras) -> Bundle { ok, message, retry? }.
     private const val AUTHORITY = "com.sexualmoose.fleetguardian.health"
@@ -120,10 +120,19 @@ object FleetReporter {
      * compiled on first use; one that doesn't compile turns every text field into "[redacted: no regex support]"
      * (fails closed) and never breaks install(). Android's regex engine (ICU) is stricter than the JVM's: inside
      * [...] escape every '-', '$', '&', brace and parenthesis, and never start a class with ':'.
+     *
+     * [enabled]: asked before anything is captured, queued or sent; false = nothing is, and reports still queued stay
+     * where they are. With AppLog (docs/app-log) pass its switch, so one switch governs both: `{ AppLog.isOn(ctx) }`.
+     * It may be called on any thread; if it throws, that counts as on.
+     *
+     * [onHandled]: gets every error/warn/report call (kind, tag, note, throwable), on the caller's thread and before
+     * the rate limiter, so the app's own log can keep it too. Crashes don't come here: AppLog catches those itself.
      */
     class Options(
         val watchdog: Watchdog = Watchdog.FOREGROUND,
         val extraRedactions: List<Pair<String, String>> = emptyList(),
+        val enabled: () -> Boolean = { true },
+        val onHandled: ((kind: String, tag: String?, note: String?, throwable: Throwable?) -> Unit)? = null,
     )
 
     @Volatile private var app: Context? = null
@@ -133,6 +142,8 @@ object FleetReporter {
     @Volatile private var anrReported = false // this process's watchdog reported a freeze (see the exit records)
     @Volatile private var extraSpecs: List<Pair<String, String>> = emptyList()
     @Volatile private var extraRules: List<Pair<Regex, String>>? = null
+    @Volatile private var enabled: () -> Boolean = { true }
+    @Volatile private var onHandled: ((String, String?, String?, Throwable?) -> Unit)? = null
     private var watchdogThread: Thread? = null // guarded by this
     private val crashing = AtomicBoolean(false)
     private val limiter = RateLimiter(RATE_WINDOW_MS)
@@ -169,6 +180,8 @@ object FleetReporter {
                 versionCode = readVersionCode(ctx)
                 prefixes = appPackagePrefixes(ctx.packageName, ctx.javaClass.name, context.javaClass.name, selfName)
                 useExtraRedactions(options.extraRedactions)
+                enabled = options.enabled
+                onHandled = options.onHandled
                 anrReported = false
                 Thread.setDefaultUncaughtExceptionHandler(CrashHandler(Thread.getDefaultUncaughtExceptionHandler()))
                 app = ctx
@@ -181,7 +194,7 @@ object FleetReporter {
                 Watchdog.OFF -> Unit
             }
             worker.execute {
-                flushQueue()
+                if (isEnabled()) flushQueue()
                 reportExitRecords()
             }
         } catch (_: Throwable) {
@@ -209,6 +222,13 @@ object FleetReporter {
     /** A caught exception worth a look (kind "handled"), with an optional note. Not written to logcat. */
     fun report(throwable: Throwable, message: String? = null) {
         enqueue(KIND_HANDLED, null, message, throwable)
+    }
+
+    /** The app's switch ([Options.enabled]). A switch that breaks must not hide crashes, so it counts as on. */
+    internal fun isEnabled(): Boolean = try {
+        enabled()
+    } catch (_: Throwable) {
+        true
     }
 
     // ------------------------------------------------------------------ capture
@@ -243,6 +263,7 @@ object FleetReporter {
     /** Runs on the crashing thread: everything here fits in CRASH_BUDGET_MS, then the crash moves on. */
     private fun onCrash(thread: Thread, e: Throwable) {
         val ctx = app ?: return
+        if (!isEnabled()) return
         val deadline = SystemClock.uptimeMillis() + CRASH_BUDGET_MS
         val occurredMs = System.currentTimeMillis()
         val startup = (SystemClock.elapsedRealtime() - processStart) in 0L until STARTUP_WINDOW_MS
@@ -263,6 +284,11 @@ object FleetReporter {
     private fun enqueue(kind: String, tag: String?, note: String?, t: Throwable?) {
         try {
             val ctx = app ?: return
+            try {
+                onHandled?.invoke(kind, tag, note, t)
+            } catch (_: Throwable) {
+            }
+            if (!isEnabled()) return
             val occurredMs = System.currentTimeMillis()
             val thread = Thread.currentThread().name
             val caller = if (t == null) Throwable().stackTrace else null
@@ -381,6 +407,7 @@ object FleetReporter {
                 anrReported = true
                 noteProcessState(ctx) // so the exit record of this process doesn't report the same freeze again
             }
+            if (!isEnabled()) return
             val signature = frameSignature("ANR", frames, prefixes, minified)
             val count = limiter.acquire(signature, SystemClock.elapsedRealtime())
             if (count == 0) return
@@ -609,6 +636,7 @@ object FleetReporter {
                 } catch (_: Throwable) {
                 }
             }
+            if (!isEnabled()) return // switched off: they are counted as seen, not reported later
             for (r in exitRecordsToReport(records, seen)) {
                 send(ctx, exitIssue(r, prefixes, minified, versionCode), CALL_TIMEOUT_MS)
             }

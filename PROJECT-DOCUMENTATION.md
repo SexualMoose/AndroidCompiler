@@ -74,9 +74,8 @@ Build host (to compile the app itself):
 
 Target device (to run the app and compile projects on-device):
 
-- `minSdk` is 28, but only **Android 12+ (API 31+)** is expected to launch: `MainActivity.kt:28`
-  references `PerformanceHintManager` (an API 31 class) without a version check. Android 9–11 has
-  not been tested. **arm64-v8a or x86_64** only (the ABIs packaged by `abiFilters`).
+- `minSdk` is 28. Android 12+ (API 31+) is what the app is used on; the missing version check that
+  crashed Android 9–11 at launch was fixed on 2026-12-23, but Android 9–11 has not been tested. **arm64-v8a or x86_64** only (the ABIs packaged by `abiFilters`).
 - Free storage for the toolchain: the registry's size estimates for the base components add up to
   262,957,325 bytes, shown on the Setup screen as "~250 MB" (≈263 MB decimal): OpenJDK ~97 MB,
   kotlinc ~68 MB, `android.jar` ~63 MB, d8 ~22 MB, AAPT2 ~8 MB, ecj ~3 MB, and so on. The
@@ -220,8 +219,8 @@ that already exist. With the committed prebuilts in place (the normal case) no d
 5. On success, Gradle builds write the APK to the app's external-files `output/` directory (plus
    a best-effort copy into the output folder chosen in Settings); simple builds write it straight to
    the output folder. Tap **Install APK** to hand it to the system installer via `FileProvider`.
-   If a simple build used a custom output folder, **Install APK** crashes the app (see Known
-   Issues). On failure, **Generate Claude Fix Prompt** copies a prompt containing the errors and
+   An APK in a custom output folder is first copied to the app's cache (`compiled/install.apk`),
+   because `FileProvider` cannot share it from there. On failure, **Generate Claude Fix Prompt** copies a prompt containing the errors and
    source context to the clipboard (nothing is sent anywhere).
 6. **Components**: per-component status/progress with a Download action, Download All, Refresh,
    and a **Gradle Build Cache → Clear** action (clears the downloaded AGP/KSP/Hilt
@@ -245,6 +244,7 @@ Multi-module Gradle project (Hilt DI, MVVM + Compose). Modules from `settings.gr
 
 - `app/` — `AndroidCompilerApplication`, `MainActivity`, `MainViewModel`, `navigation/AppNavHost`
   (Setup route + 4 bottom-bar tabs), `fleet/FleetReporter` (crash and error reports, see below),
+  `applog/` (the crash and error log; the other modules reach it through `ErrorLog` in `core/common`),
   manifest, resources/icons.
 - `core/common/` — models (`CompilationState`, `ToolchainComponent`, `Settings`, `ThemeMode`,
   `HardwareMetrics`) and `UriPathResolver` (SAF tree URI → file path).
@@ -330,6 +330,8 @@ The APK is then handed through `FileProvider` to the system installer.
 
 ## Crash and error reports (FleetReporter)
 
+**FleetReporter 1.2** (2026-12-23): follows the Crash and error log switch (next section); off = nothing captured, queued or sent. Everything from 1.1 below still applies.
+
 **FleetReporter 1.1** (1.1.12, versionCode 14, 2026-10-20): The freeze watchdog runs only while the app is on screen; on Android 11+ the freezes and native crashes it misses arrive from Android's exit records at the next start; reports go only to FleetGuardian signed with the fleet release key; UUIDs and MAC addresses are redacted; and each queued report is sent by exactly one process. Details: FleetGuardian `docs/fleet-reporter/README.md`.
 
 `app/src/main/kotlin/com/androidcompiler/fleet/FleetReporter.kt`, installed in
@@ -349,6 +351,11 @@ FleetGuardian on the same phone:
 - **Without FleetGuardian 0.3.0+** on the phone, reports wait in `filesDir/fleetreporter/queue/`
   (at most 50, oldest dropped) and are resent at the next start; nothing else changes.
 - Spec: FleetGuardian's `docs/fleet-reporter/README.md` (dev hub contract section 6).
+
+### Crash and error log
+- **What:** AppLog 1.0 (`applog/`; canonical copy and full description in the FleetGuardian repo, `docs/app-log/`): crashes with their stack trace, handled errors, and the freezes, native crashes and resource kills Android recorded for earlier runs. Strict mode: exception messages that could carry file paths, credentials or build output are left out.
+- **Where:** `no_backup/applog/log.txt` and `log.older.txt` in the app's private storage, at most 128 KB each. It never leaves the phone on its own.
+- **Switch it on or off:** Settings > Crash and error log (also on the Setup screen, for phones where Setup cannot finish) > "Keep a crash and error log". On by default, takes effect at once, no app update needed. The same screen shows, copies, shares and clears the log.
 
 ## Configuration & Secrets
 
@@ -418,15 +425,8 @@ FleetGuardian on the same phone:
      the JDK as not installed, and Setup downloads the matching 17.0.20.
 
   The same breakage will recur at every future Termux `openjdk-17` patch bump.
-- **Android 9–11 (API 28–30) is expected to crash at launch:** `MainActivity.kt:28` calls
-  `getSystemService(PerformanceHintManager::class.java)` with no `SDK_INT` check, and
-  `PerformanceHintManager` only exists from API 31. Only `PerformanceHintHelper`'s own calls are
-  guarded. Not tested on Android 9–11; `minSdk` 28 is therefore misleading.
-- **Simple path + custom output folder: Install APK crashes.** Simple builds write the APK straight
-  into the Settings output folder, which lies outside the `FileProvider` roots in
-  `res/xml/file_paths.xml`. `CompilerScreen` calls `FileProvider.getUriForFile` without a
-  try/catch, so it throws `IllegalArgumentException` and the app crashes. Gradle builds are not
-  affected, because their primary APK is in the app's external-files `output/`.
+- **Android 9–11 (API 28–30) is untested.** The crash at launch (`PerformanceHintManager` used
+  without an `SDK_INT` check) was fixed on 2026-12-23; nothing else was checked there.
 - **Data-loss risk in the output folder:** every compile deletes `<output folder>/build`
   recursively before extracting the project to `<output folder>/build/project`. If the Settings
   output folder is a user folder that already has a `build/` directory, that directory is wiped.

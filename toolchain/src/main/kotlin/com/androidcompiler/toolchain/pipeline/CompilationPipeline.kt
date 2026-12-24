@@ -5,6 +5,7 @@ import android.util.Log
 import com.androidcompiler.core.common.model.CompilationError
 import com.androidcompiler.core.common.model.CompilationStep
 import com.androidcompiler.core.common.model.ErrorSeverity
+import com.androidcompiler.core.common.util.ErrorLog
 import com.androidcompiler.toolchain.compute.PerformanceHintHelper
 import com.androidcompiler.toolchain.registry.ToolchainRegistry
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -87,6 +88,7 @@ class CompilationPipeline @Inject constructor(
         val projectDir = try {
             projectExtractor.extract(zipPath, buildDir)
         } catch (e: Exception) {
+            ErrorLog.error("Build", "extracting the project failed", e)
             onLog("Failed to extract ZIP: ${e.message}", ErrorSeverity.ERROR)
             return@withContext CompilationResult.Failure(
                 listOf(CompilationError("Extract", ErrorSeverity.ERROR, "Failed to extract ZIP: ${e.message}")),

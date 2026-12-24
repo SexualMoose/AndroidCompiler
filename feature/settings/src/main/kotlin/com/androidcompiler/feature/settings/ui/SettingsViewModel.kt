@@ -8,6 +8,7 @@ import com.androidcompiler.core.common.model.AppSettings
 import com.androidcompiler.core.common.model.CoreType
 import com.androidcompiler.core.common.model.NetworkType
 import com.androidcompiler.core.common.model.ThemeMode
+import com.androidcompiler.core.common.util.ErrorLog
 import com.androidcompiler.core.data.repository.SettingsRepository
 import com.androidcompiler.toolchain.signing.KeystoreManager
 import com.androidcompiler.toolchain.update.ComponentUpdateChecker
@@ -94,6 +95,7 @@ class SettingsViewModel @Inject constructor(
                     "All components are up to date"
                 }
             } catch (e: Exception) {
+                ErrorLog.error("Updates", "update check failed", e)
                 _updateMessage.value = "Update check failed: ${e.message}"
             } finally {
                 _isCheckingUpdates.value = false
@@ -162,6 +164,7 @@ class SettingsViewModel @Inject constructor(
                 _hasDebugKeystore.value = true
                 _keystoreMessage.value = "Debug keystore created"
             } catch (e: Exception) {
+                ErrorLog.error("Signing", "creating the debug keystore failed", e)
                 _keystoreMessage.value = "Failed: ${e.message}"
             }
         }
@@ -182,6 +185,7 @@ class SettingsViewModel @Inject constructor(
                     _keystoreMessage.value = "Import failed: ${result.exceptionOrNull()?.message}"
                 }
             } catch (e: Exception) {
+                ErrorLog.error("Signing", "keystore import failed", e)
                 _keystoreMessage.value = "Import failed: ${e.message}"
             }
         }

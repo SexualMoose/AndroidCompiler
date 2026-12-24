@@ -20,6 +20,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavDestination.Companion.hierarchy
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -27,6 +28,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.androidcompiler.applog.AppLogActivity
 import com.androidcompiler.feature.compiler.ui.CompilerScreen
 import com.androidcompiler.feature.components.ui.ComponentsScreen
 import com.androidcompiler.feature.components.ui.SetupScreen
@@ -102,7 +104,9 @@ fun AppNavHost(needsSetup: Boolean = false) {
             modifier = Modifier.padding(innerPadding)
         ) {
             composable<SetupRoute> {
+                val context = LocalContext.current
                 SetupScreen(
+                    onOpenErrorLog = { AppLogActivity.open(context) },
                     onSetupComplete = {
                         navController.navigate(CompilerRoute) {
                             popUpTo(SetupRoute) { inclusive = true }
@@ -113,7 +117,10 @@ fun AppNavHost(needsSetup: Boolean = false) {
             composable<CompilerRoute> { CompilerScreen() }
             composable<MonitorRoute> { MonitorScreen() }
             composable<ComponentsRoute> { ComponentsScreen() }
-            composable<SettingsRoute> { SettingsScreen() }
+            composable<SettingsRoute> {
+                val context = LocalContext.current
+                SettingsScreen(onOpenErrorLog = { AppLogActivity.open(context) })
+            }
         }
     }
 }

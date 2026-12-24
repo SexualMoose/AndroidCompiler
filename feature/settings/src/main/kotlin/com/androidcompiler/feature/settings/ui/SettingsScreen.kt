@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Article
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.FolderOpen
@@ -49,6 +50,7 @@ import com.androidcompiler.core.ui.theme.LocalSpacing
 
 @Composable
 fun SettingsScreen(
+    onOpenErrorLog: () -> Unit,
     viewModel: SettingsViewModel = hiltViewModel()
 ) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
@@ -319,6 +321,26 @@ fun SettingsScreen(
                     }
                 }
             }
+        }
+
+        Spacer(Modifier.height(spacing.medium))
+
+        // Diagnostics Section
+        SettingsSection(title = "Diagnostics") {
+            OutlinedButton(
+                onClick = onOpenErrorLog,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.AutoMirrored.Filled.Article, contentDescription = null)
+                Spacer(Modifier.width(spacing.small))
+                Text("Crash and error log")
+            }
+            Spacer(Modifier.height(spacing.small))
+            Text(
+                "Kept on this phone. Turn it on or off there.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
 
         Spacer(Modifier.height(spacing.medium))

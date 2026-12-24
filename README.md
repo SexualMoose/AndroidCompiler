@@ -14,7 +14,7 @@ Details and the fix steps: [PROJECT-DOCUMENTATION.md](PROJECT-DOCUMENTATION.md).
 ## Quickstart
 
 Requirements: JDK 21, Android SDK platform 35. Target device: arm64-v8a or x86_64 running
-Android 12+ (API 31+). `minSdk` is 28, but Android 9–11 is expected to crash at launch and has not
+Android 12+ (API 31+). `minSdk` is 28, but Android 9–11 has not
 been tested (see Known Issues in [PROJECT-DOCUMENTATION.md](PROJECT-DOCUMENTATION.md)).
 
 ```bash
@@ -32,6 +32,8 @@ gets past the Setup screen until the JDK pin is bumped and the APK is rebuilt (s
 in [PROJECT-DOCUMENTATION.md](PROJECT-DOCUMENTATION.md)).
 
 ## Crash and error reports (FleetReporter)
+
+**FleetReporter 1.2** (2026-12-23): follows the app's "Crash and error log" switch (Settings > Crash and error log); off = nothing captured, queued or sent. That log stays on the phone.
 
 **FleetReporter 1.1** (1.1.12, versionCode 14, 2026-10-20): The freeze watchdog runs only while the app is on screen; on Android 11+ the freezes and native crashes it misses arrive from Android's exit records at the next start; reports go only to FleetGuardian signed with the fleet release key; UUIDs and MAC addresses are redacted; and each queued report is sent by exactly one process. Details: FleetGuardian `docs/fleet-reporter/README.md`.
 

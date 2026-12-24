@@ -48,6 +48,11 @@
                 android:resource="@xml/file_paths" />
         </provider>
 
+        <!-- The crash and error log's screen, with its on/off switch (AppLog). -->
+        <activity
+            android:name="com.androidcompiler.applog.AppLogActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.DeviceDefault" />
     </application>
 
 </manifest>

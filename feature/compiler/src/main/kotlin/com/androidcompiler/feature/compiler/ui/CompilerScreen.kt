@@ -47,12 +47,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.widget.Toast
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
@@ -62,7 +65,27 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.androidcompiler.core.common.model.CompilationState
 import com.androidcompiler.core.common.model.ErrorSeverity
+import com.androidcompiler.core.common.util.ErrorLog
 import com.androidcompiler.core.ui.theme.LocalSpacing
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/**
+ * The APK's content Uri for the installer. A simple build with a custom output folder leaves its APK outside
+ * the FileProvider's roots, where getUriForFile throws: that APK is copied to the shared cache folder first.
+ */
+private suspend fun shareableApkUri(context: Context, apk: File): Uri {
+    val authority = "${context.packageName}.provider"
+    return try {
+        FileProvider.getUriForFile(context, authority, apk)
+    } catch (_: IllegalArgumentException) {
+        val copy = withContext(Dispatchers.IO) {
+            apk.copyTo(File(File(context.cacheDir, "compiled").apply { mkdirs() }, "install.apk"), overwrite = true)
+        }
+        FileProvider.getUriForFile(context, authority, copy)
+    }
+}
 
 @Composable
 fun CompilerScreen(
@@ -156,20 +179,23 @@ fun CompilerScreen(
             Spacer(Modifier.height(spacing.small))
             val apkPath = (state as CompilationState.Complete).apkPath
             val context = androidx.compose.ui.platform.LocalContext.current
+            val installScope = rememberCoroutineScope()
             Button(
                 onClick = {
-                    val apkFile = File(apkPath)
-                    val apkUri = FileProvider.getUriForFile(
-                        context,
-                        "${context.packageName}.provider",
-                        apkFile
-                    )
-                    val intent = Intent(Intent.ACTION_VIEW).apply {
-                        setDataAndType(apkUri, "application/vnd.android.package-archive")
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    installScope.launch {
+                        try {
+                            val apkUri = shareableApkUri(context, File(apkPath))
+                            val intent = Intent(Intent.ACTION_VIEW).apply {
+                                setDataAndType(apkUri, "application/vnd.android.package-archive")
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            context.startActivity(intent)
+                        } catch (e: Exception) {
+                            ErrorLog.error("Install", "opening the installer failed", e)
+                            Toast.makeText(context, "Couldn't open the installer", Toast.LENGTH_LONG).show()
+                        }
                     }
-                    context.startActivity(intent)
                 },
                 modifier = Modifier.fillMaxWidth()
             ) {

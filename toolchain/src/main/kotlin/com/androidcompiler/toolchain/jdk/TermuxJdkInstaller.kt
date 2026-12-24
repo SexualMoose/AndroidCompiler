@@ -2,6 +2,7 @@ package com.androidcompiler.toolchain.jdk
 
 import android.content.Context
 import android.util.Log
+import com.androidcompiler.core.common.util.ErrorLog
 import com.androidcompiler.network.ChunkedDownloader
 import com.androidcompiler.toolchain.BuildConfig
 import com.androidcompiler.toolchain.pipeline.BuildDiagnostics
@@ -245,6 +246,7 @@ class TermuxJdkInstaller @Inject constructor(
             Result.success(jdkDir)
         } catch (e: Exception) {
             Log.e(TAG, "[jdk-install] JDK installation failed: ${e.message}", e)
+            ErrorLog.error("Toolchain", "JDK installation failed", e)
             persist("[jdk-install] FAILED: ${e.message}")
             Result.failure(Exception("JDK installation failed: ${e.message}", e))
         }
