@@ -4,7 +4,7 @@ An Android app that builds Gradle-based Android projects on the phone or tablet 
 project ZIP, get an installable APK (Android Package). No computer, no root, no Termux app. It can
 also act as a build node that builds projects for another app on the same device.
 
-**Version 1.2 (source version 1.2.0).** Android 9 or later. The app contains only a small program
+**Version 1.2.1 (versionCode 17).** Android 9 or later. The app contains only a small program
 launcher. Java, AAPT2 (Android Asset Packaging Tool 2) and the Gradle wrapper are downloaded at first
 use (about 100 MB), and Android platforms 28 to 37 when a project needs them.
 

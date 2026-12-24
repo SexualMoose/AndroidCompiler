@@ -4,7 +4,7 @@ An Android app that builds Gradle-based Android projects on the phone or tablet 
 computer, and can act as a build node for another app on the same device. It downloads its build
 tools when they are first needed.
 
-_Updated 2026-12-24 for the **1.2 line (source version 1.2.0)**, checked against the source._
+_Updated 2026-12-24 for **1.2.1 (`versionCode` 17)**, the first published build of the 1.2 line, checked against the source._
 
 ## Overview / Purpose
 
@@ -30,9 +30,9 @@ Only Gradle projects are supported. Any other ZIP is refused with a message sayi
 
 **Working, in active development.** Evidence:
 
-- **Current source version: 1.2.0.** The fleet publish step adds one to the patch number and to
-  `versionCode` each time it ships, so the first published 1.2 build is 1.2.1 (`versionCode` 17). The
-  version before it was 1.1.14 (`versionCode` 16).
+- **Current version: 1.2.1 (`versionCode` 17), published to the fleet store on 2026-12-24** for all
+  four processor types. The fleet publish step adds one to the patch number and to `versionCode` each
+  time it ships and commits that to `main`. The version before it was 1.1.14 (`versionCode` 16).
 - 1.2.0 replaces the way tools are obtained and started. Earlier versions carried OpenJDK (Open Java
   Development Kit) launchers locked to one exact Java release and stopped working on new installs
   when Termux removed that release. That design is gone.
