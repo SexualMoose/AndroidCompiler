@@ -12,7 +12,7 @@ Full documentation, including known issues: [PROJECT-DOCUMENTATION.md](PROJECT-D
 
 ## Quickstart
 
-To build the app you need JDK (Java Development Kit) 21 and Android platform 35.
+To build the app you need JDK (Java Development Kit) 17 and Android platform 35.
 
 ```bash
 gh repo clone SexualMoose/AndroidCompiler && cd AndroidCompiler
