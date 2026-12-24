@@ -15,8 +15,8 @@ android {
         applicationId = "com.androidcompiler"
         minSdk = 28
         targetSdk = 35
-        versionCode = 16
-        versionName = "1.2.0"
+        versionCode = 17
+        versionName = "1.2.1"
 
         // All four Android processor types. The only native code is the small
         // program launcher (native/acexec.c); the build tools themselves are
