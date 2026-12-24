@@ -15,11 +15,11 @@ activityCompose = "1.9.3"
 coreKtx = "1.15.0"
 lifecycleRuntime = "2.8.7"
 serialization = "1.7.3"
-apksig = "8.7.3"
 documentfile = "1.0.1"
 xz = "1.10"
 
 [libraries]
+junit = { group = "junit", name = "junit", version = "4.13.2" }
 # Compose
 compose-bom = { group = "androidx.compose", name = "compose-bom", version.ref = "composeBom" }
 compose-ui = { group = "androidx.compose.ui", name = "ui" }
@@ -53,7 +53,6 @@ okhttp = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhtt
 serialization-json = { group = "org.jetbrains.kotlinx", name = "kotlinx-serialization-json", version.ref = "serialization" }
 
 # APK Signing
-apksig = { group = "com.android.tools.build", name = "apksig", version.ref = "apksig" }
 
 # DocumentFile
 documentfile = { group = "androidx.documentfile", name = "documentfile", version.ref = "documentfile" }

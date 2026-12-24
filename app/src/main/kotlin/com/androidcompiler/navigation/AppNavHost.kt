@@ -78,7 +78,9 @@ fun AppNavHost(needsSetup: Boolean = false) {
                             selected = selected,
                             onClick = {
                                 navController.navigate(destination.route) {
-                                    popUpTo(navController.graph.findStartDestination().id) {
+                                    // Not the graph's start destination: after first-run
+                                    // setup that is the setup screen, which is gone.
+                                    popUpTo<CompilerRoute> {
                                         saveState = true
                                     }
                                     launchSingleTop = true

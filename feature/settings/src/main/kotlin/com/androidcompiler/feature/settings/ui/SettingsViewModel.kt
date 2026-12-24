@@ -10,7 +10,11 @@ import com.androidcompiler.core.common.model.NetworkType
 import com.androidcompiler.core.common.model.ThemeMode
 import com.androidcompiler.core.common.util.ErrorLog
 import com.androidcompiler.core.data.repository.SettingsRepository
-import com.androidcompiler.toolchain.signing.KeystoreManager
+import android.app.ActivityManager
+import android.content.Intent
+import android.os.PowerManager
+import android.os.Process
+import com.androidcompiler.toolchain.pipeline.BuildSizing
 import com.androidcompiler.toolchain.update.ComponentUpdateChecker
 import com.androidcompiler.toolchain.update.UpdateInfo
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -21,15 +25,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import java.io.File
 import javax.inject.Inject
 
 @HiltViewModel
 class SettingsViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val settingsRepository: SettingsRepository,
-    private val updateChecker: ComponentUpdateChecker,
-    private val keystoreManager: KeystoreManager
+    private val updateChecker: ComponentUpdateChecker
 ) : ViewModel() {
 
     val settings: StateFlow<AppSettings> = settingsRepository.settings
@@ -51,11 +53,37 @@ class SettingsViewModel @Inject constructor(
     private val _isApplyingUpdates = MutableStateFlow(false)
     val isApplyingUpdates: StateFlow<Boolean> = _isApplyingUpdates.asStateFlow()
 
-    private val _hasDebugKeystore = MutableStateFlow(keystoreManager.hasDebugKeystore())
-    val hasDebugKeystore: StateFlow<Boolean> = _hasDebugKeystore.asStateFlow()
+    private val _backgroundBuildsAllowed = MutableStateFlow(readBackgroundAllowed())
+    /** True when Android lets a build start while the app is closed (battery optimisation is off for it). */
+    val backgroundBuildsAllowed: StateFlow<Boolean> = _backgroundBuildsAllowed.asStateFlow()
 
-    private val _keystoreMessage = MutableStateFlow<String?>(null)
-    val keystoreMessage: StateFlow<String?> = _keystoreMessage.asStateFlow()
+    val versionName: String = try {
+        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "?"
+    } catch (_: Exception) { "?" }
+
+    /** One line saying what a build gets on this device. */
+    val deviceSummary: String = run {
+        val memory = ActivityManager.MemoryInfo().also {
+            (context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(it)
+        }
+        val ramMb = memory.totalMem / (1024 * 1024)
+        val cores = Runtime.getRuntime().availableProcessors()
+        val plan = BuildSizing.plan(ramMb, cores, Process.is64Bit())
+        "$ramMb MB memory, $cores processors, ${if (Process.is64Bit()) 64 else 32}-bit: " +
+            "builds get ${plan.heapMb} MB and ${plan.workers} parallel worker${if (plan.workers == 1) "" else "s"}"
+    }
+
+    private fun readBackgroundAllowed(): Boolean =
+        (context.getSystemService(Context.POWER_SERVICE) as PowerManager)
+            .isIgnoringBatteryOptimizations(context.packageName)
+
+    fun refreshBackgroundBuilds() {
+        _backgroundBuildsAllowed.value = readBackgroundAllowed()
+    }
+
+    fun setRemoteBuildsEnabled(enabled: Boolean) {
+        viewModelScope.launch { settingsRepository.setRemoteBuildsEnabled(enabled) }
+    }
 
     fun setThemeMode(mode: ThemeMode) {
         viewModelScope.launch { settingsRepository.setThemeMode(mode) }
@@ -69,12 +97,25 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch { settingsRepository.setNetworkTypes(types) }
     }
 
-    fun setDefaultInputFolder(path: String) {
-        viewModelScope.launch { settingsRepository.setDefaultInputFolder(path) }
+    fun setDefaultInputFolder(uri: Uri) {
+        keepAccess(uri, write = false)
+        viewModelScope.launch { settingsRepository.setDefaultInputFolder(uri.toString()) }
     }
 
-    fun setDefaultOutputFolder(path: String) {
-        viewModelScope.launch { settingsRepository.setDefaultOutputFolder(path) }
+    fun setDefaultOutputFolder(uri: Uri) {
+        keepAccess(uri, write = true)
+        viewModelScope.launch { settingsRepository.setDefaultOutputFolder(uri.toString()) }
+    }
+
+    /** Without this Android forgets the folder permission when the app restarts. */
+    private fun keepAccess(uri: Uri, write: Boolean) {
+        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
+            (if (write) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0)
+        try {
+            context.contentResolver.takePersistableUriPermission(uri, flags)
+        } catch (e: Exception) {
+            ErrorLog.error("Settings", "keeping access to the chosen folder failed", e)
+        }
     }
 
     fun setIncrementalFileNames(enabled: Boolean) {
@@ -154,40 +195,6 @@ class SettingsViewModel @Inject constructor(
                 _updateMessage.value = "Failed to update ${update.displayName}: ${result.exceptionOrNull()?.message}"
             }
             _isApplyingUpdates.value = false
-        }
-    }
-
-    fun generateDebugKeystore() {
-        viewModelScope.launch {
-            try {
-                keystoreManager.getOrCreateDebugKeystore()
-                _hasDebugKeystore.value = true
-                _keystoreMessage.value = "Debug keystore created"
-            } catch (e: Exception) {
-                ErrorLog.error("Signing", "creating the debug keystore failed", e)
-                _keystoreMessage.value = "Failed: ${e.message}"
-            }
-        }
-    }
-
-    fun importKeystore(uri: Uri, password: String) {
-        viewModelScope.launch {
-            try {
-                val tempFile = File(context.cacheDir, "import_keystore.tmp")
-                context.contentResolver.openInputStream(uri)?.use { input ->
-                    tempFile.outputStream().use { output -> input.copyTo(output) }
-                }
-                val result = keystoreManager.importKeystore(tempFile, password.toCharArray())
-                tempFile.delete()
-                if (result.isSuccess) {
-                    _keystoreMessage.value = "Keystore imported successfully"
-                } else {
-                    _keystoreMessage.value = "Import failed: ${result.exceptionOrNull()?.message}"
-                }
-            } catch (e: Exception) {
-                ErrorLog.error("Signing", "keystore import failed", e)
-                _keystoreMessage.value = "Import failed: ${e.message}"
-            }
         }
     }
 }

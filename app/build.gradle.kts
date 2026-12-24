@@ -5,45 +5,6 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.hilt)
     alias(libs.plugins.ksp)
-    // Downloads Termux .debs and extracts aapt2 + java launcher into jniLibs.
-    // The resulting files are lib*.so so Android's installer places them in
-    // nativeLibraryDir (exec-allowed on all targetSdk levels).
-    id("androidcompiler.native.binaries")
-}
-
-// ── SINGLE SOURCE OF TRUTH for the bundled OpenJDK 17 patch version ──────────
-// The launcher binaries baked into the APK (libjava.so / libjli.so) come from
-// THIS exact openjdk-17 .deb. The runtime JDK download (TermuxJdkInstaller) MUST
-// resolve the identical patch version — a launcher↔libjvm.so patch mismatch
-// aborts JVM init and every Gradle compile fails. Both the bundled-binary URLs
-// below AND the runtime pin (toolchain BuildConfig.BUNDLED_JDK_VERSION) derive
-// from this one string, so bumping it here updates everything atomically.
-val bundledJdkVersion = "17.0.19"
-
-nativeBinaries {
-    // Ship native binaries for both primary Android ABIs.
-    // arm64-v8a covers every modern phone (S26 Ultra, etc.); x86_64 covers
-    // Chromebooks, Windows Subsystem for Android, and the stock Android Studio
-    // emulator for iterative development.
-    // These are the PINNED versions. They're a starting point, not a hard
-    // requirement: Termux's pool keeps only the latest patch of each package, so
-    // a pinned URL 404s after a bump. The prepareNativeBinaries task self-heals by
-    // (1) seeding committed prebuilts from prebuilts/native-jniLibs/ first, and
-    // (2) if a pinned URL fails, resolving the current .deb from the pool listing.
-    // Bump these when convenient, but the build no longer breaks if they go stale.
-    // openjdk-17 URLs are built from `bundledJdkVersion` so the bundled launcher
-    // and the runtime-downloaded JDK never drift apart.
-    val pool = "https://packages.termux.dev/apt/termux-main/pool/main"
-    packagesByAbi.set(mapOf(
-        "arm64-v8a" to listOf(
-            "$pool/a/aapt2/aapt2_13.0.0.6-23_aarch64.deb",
-            "$pool/o/openjdk-17/openjdk-17_${bundledJdkVersion}_aarch64.deb"
-        ),
-        "x86_64" to listOf(
-            "$pool/a/aapt2/aapt2_13.0.0.6-23_x86_64.deb",
-            "$pool/o/openjdk-17/openjdk-17_${bundledJdkVersion}_x86_64.deb"
-        )
-    ))
 }
 
 android {
@@ -53,30 +14,22 @@ android {
     defaultConfig {
         applicationId = "com.androidcompiler"
         minSdk = 28
-        // Modern targetSdk — Android 15. We no longer rely on SELinux loopholes
-        // in older domains because executable binaries (aapt2, java) now ship
-        // bundled in the APK's native library dir, which is exec-allowed for
-        // every targetSdk. See app/src/main/jniLibs/arm64-v8a/lib*.so.
         targetSdk = 35
         versionCode = 16
-        versionName = "1.1.14"
-        // Exposed to runtime so the in-app UI / diagnostics can show which JDK
-        // the APK's launcher was built against. The authoritative runtime pin
-        // for the JDK DOWNLOAD lives in the :toolchain module's BuildConfig
-        // (same literal), because TermuxJdkInstaller can't read the app's
-        // BuildConfig. Keep both in sync via `bundledJdkVersion` above.
-        buildConfigField("String", "BUNDLED_JDK_VERSION", "\"$bundledJdkVersion\"")
+        versionName = "1.2.0"
 
-        // Ship both primary Android ABIs. arm64-v8a is the real-device target,
-        // x86_64 lets Android Studio's stock emulator run the same APK.
+        // All four Android processor types. The only native code is the small
+        // program launcher (native/acexec.c); the build tools themselves are
+        // downloaded on the device for whichever type it runs.
         ndk {
-            abiFilters += listOf("arm64-v8a", "x86_64")
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
         }
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
-    // jniLibs source dir is wired by the androidcompiler.native.binaries plugin
+    // The launcher, built by native/build.sh and committed.
+    sourceSets["main"].jniLibs.srcDir(rootProject.file("prebuilts/native-jniLibs"))
 
     buildTypes {
         release {
@@ -105,23 +58,13 @@ android {
 
     packaging {
         jniLibs {
-            // CRITICAL — DO NOT flip this to false. useLegacyPackaging=true sets
-            // extractNativeLibs=true, so the installer EXTRACTS our bundled
-            // binaries (libjava.so, libjli.so, libaapt2.so) into the app's
-            // nativeLibraryDir at install time. nativeLibraryDir is the only
-            // exec-allowed location on targetSdk>=29, and exec'ing the launcher
-            // from there is exactly what makes on-device compilation work.
-            // (The libs ARE compressed inside the APK — that's fine; what matters
-            // is that they're extracted to the exec-allowed dir, not mmap'd
-            // uncompressed from the APK, which would NOT be exec-allowed.)
-            // Setting useLegacyPackaging=false (extractNativeLibs=false) would
-            // leave them only inside the APK → no exec path → every build fails.
+            // Must stay true. It makes the installer unpack libacexec.so into
+            // the app's native library folder, the one place an app may run a
+            // program from on Android 10 and later. Left inside the APK it
+            // could not be run and no build would start.
             useLegacyPackaging = true
-            // Don't let AGP strip these "libraries" — they're actually binaries
-            // and their entry points aren't standard .so exports.
-            keepDebugSymbols += "**/libaapt2.so"
-            keepDebugSymbols += "**/libjava.so"
-            keepDebugSymbols += "**/libjli.so"
+            // It is a program, not a library: do not strip or rewrite it.
+            keepDebugSymbols += "**/libacexec.so"
         }
     }
 }

@@ -14,4 +14,5 @@ interface SettingsRepository {
     suspend fun setDefaultInputFolder(path: String?)
     suspend fun setDefaultOutputFolder(path: String?)
     suspend fun setIncrementalFileNames(enabled: Boolean)
+    suspend fun setRemoteBuildsEnabled(enabled: Boolean)
 }

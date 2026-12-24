@@ -3,79 +3,115 @@ package com.androidcompiler.feature.compiler.service
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
+import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
 import android.os.IBinder
+import android.util.Log
 import androidx.core.app.NotificationCompat
-import com.androidcompiler.core.common.model.CompilationStep
-import com.androidcompiler.core.common.model.ErrorSeverity
-import com.androidcompiler.toolchain.pipeline.CompilationPipeline
-import com.androidcompiler.toolchain.pipeline.CompilationResult
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+import com.androidcompiler.toolchain.jobs.BuildJobManager
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.SharedFlow
-import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
-import java.io.File
 import javax.inject.Inject
 
+/**
+ * Keeps the app in the foreground while a build (or a tool install) runs, so
+ * Android does not pause or stop it, and shows the progress with a Cancel
+ * button. The work itself is done by [BuildJobManager]; this only follows it.
+ */
 @AndroidEntryPoint
 class CompilationService : Service() {
 
-    @Inject lateinit var compilationPipeline: CompilationPipeline
+    @Inject lateinit var jobs: BuildJobManager
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-
-    companion object {
-        const val CHANNEL_ID = "compilation_channel"
-        const val NOTIFICATION_ID = 1
-        const val EXTRA_ZIP_PATH = "zip_path"
-        const val EXTRA_OUTPUT_DIR = "output_dir"
-
-        private val _compilationEvents = MutableSharedFlow<CompilationEvent>(extraBufferCapacity = 64)
-        val compilationEvents: SharedFlow<CompilationEvent> = _compilationEvents.asSharedFlow()
-    }
-
-    sealed interface CompilationEvent {
-        data class Progress(val step: CompilationStep, val progress: Float) : CompilationEvent
-        data class Log(val message: String, val severity: ErrorSeverity) : CompilationEvent
-        data class Complete(val result: CompilationResult) : CompilationEvent
-    }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var follower: Job? = null
+    private var lastText = ""
 
     override fun onCreate() {
         super.onCreate()
-        createNotificationChannel()
+        val channel = NotificationChannel(CHANNEL_ID, "Builds", NotificationManager.IMPORTANCE_LOW).apply {
+            description = "Shows the progress of a running build"
+        }
+        getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val zipPath = intent?.getStringExtra(EXTRA_ZIP_PATH) ?: return START_NOT_STICKY
-        val outputDir = intent.getStringExtra(EXTRA_OUTPUT_DIR) ?: return START_NOT_STICKY
-
-        val notification = createNotification("Preparing compilation...")
-        startForeground(NOTIFICATION_ID, notification)
-
-        scope.launch {
-            val result = compilationPipeline.compile(
-                zipPath = zipPath,
-                outputDir = File(outputDir),
-                onProgress = { step, progress ->
-                    updateNotification("${step.displayName}... ${(progress * 100).toInt()}%")
-                    _compilationEvents.tryEmit(CompilationEvent.Progress(step, progress))
-                },
-                onLog = { message, severity ->
-                    _compilationEvents.tryEmit(CompilationEvent.Log(message, severity))
-                }
-            )
-            _compilationEvents.tryEmit(CompilationEvent.Complete(result))
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+        if (intent?.action == ACTION_CANCEL) {
+            // The notification is about the build that is running now; builds
+            // waiting behind it (another app's, say) are left alone.
+            jobs.jobs.value.values.filter { it.state == BuildJobManager.State.RUNNING }.forEach { jobs.cancel(it.id) }
         }
-
+        try {
+            ServiceCompat.startForeground(
+                this, NOTIFICATION_ID, notification("Starting…", 0f),
+                if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
+            )
+        } catch (e: Exception) {
+            // Android refuses a foreground start from the background unless the
+            // app is exempt from battery optimisation. The build still runs.
+            Log.w(TAG, "could not enter the foreground", e)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        if (follower == null) follower = scope.launch { follow() }
         return START_NOT_STICKY
+    }
+
+    private suspend fun follow() {
+        // Give the job that started us a moment to reach the queue.
+        delay(500)
+        combine(jobs.jobs, jobs.preparing) { all, preparing -> all to preparing }.collect { (all, preparing) ->
+            val active = all.values.firstOrNull { it.state == BuildJobManager.State.RUNNING }
+                ?: all.values.firstOrNull { it.state == BuildJobManager.State.QUEUED }
+            when {
+                active != null -> show("${active.label}: ${active.step.ifEmpty { "starting" }}", active.progress)
+                preparing != null -> show("Installing build tools", preparing)
+                else -> {
+                    ServiceCompat.stopForeground(this@CompilationService, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                }
+            }
+        }
+    }
+
+    private fun show(text: String, progress: Float) {
+        val line = "$text ${(progress * 100).toInt()}%"
+        if (line == lastText) return
+        lastText = line
+        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(text, progress))
+    }
+
+    private fun notification(text: String, progress: Float): Notification {
+        val open = packageManager.getLaunchIntentForPackage(packageName)?.let {
+            PendingIntent.getActivity(this, 0, it, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        }
+        val cancel = PendingIntent.getService(
+            this, 1, Intent(this, CompilationService::class.java).setAction(ACTION_CANCEL),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle("Android Compiler")
+            .setContentText(text)
+            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setProgress(100, (progress * 100).toInt(), progress <= 0f)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(open)
+            .addAction(0, "Cancel", cancel)
+            .build()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -85,29 +121,23 @@ class CompilationService : Service() {
         super.onDestroy()
     }
 
-    private fun createNotificationChannel() {
-        val channel = NotificationChannel(
-            CHANNEL_ID,
-            "Compilation",
-            NotificationManager.IMPORTANCE_LOW
-        ).apply {
-            description = "Shows compilation progress"
+    /** Connects [BuildJobManager] to this service. Set once, when the app starts. */
+    class Host(private val context: Context) : BuildJobManager.Host {
+        override fun onBuildActive(title: String) {
+            try {
+                ContextCompat.startForegroundService(context, Intent(context, CompilationService::class.java))
+            } catch (e: Exception) {
+                Log.w(TAG, "foreground service not allowed right now; building without it", e)
+            }
         }
-        val manager = getSystemService(NotificationManager::class.java)
-        manager.createNotificationChannel(channel)
+
+        override fun onBuildIdle() = Unit   // the service stops itself
     }
 
-    private fun createNotification(text: String): Notification {
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("AndroidCompiler")
-            .setContentText(text)
-            .setSmallIcon(android.R.drawable.ic_menu_manage)
-            .setOngoing(true)
-            .build()
-    }
-
-    private fun updateNotification(text: String) {
-        val manager = getSystemService(NotificationManager::class.java)
-        manager.notify(NOTIFICATION_ID, createNotification(text))
+    companion object {
+        private const val TAG = "ACBuild"
+        const val CHANNEL_ID = "compilation_channel"
+        const val NOTIFICATION_ID = 1
+        const val ACTION_CANCEL = "com.androidcompiler.action.CANCEL_BUILD"
     }
 }

@@ -7,61 +7,58 @@ import com.androidcompiler.core.common.model.CompilationStep
 import com.androidcompiler.core.common.model.ErrorSeverity
 import com.androidcompiler.core.common.util.ErrorLog
 import com.androidcompiler.toolchain.compute.PerformanceHintHelper
-import com.androidcompiler.toolchain.registry.ToolchainRegistry
+import com.androidcompiler.toolchain.install.ToolchainInstaller
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
 
-data class CompilationContext(
-    val projectDir: File,
-    val outputDir: File,
-    val buildDir: File,
-    val toolchainDir: File,
-    val androidJarPath: String,
-    val incrementalFileNames: Boolean = true
-)
-
 sealed interface CompilationResult {
-    data class Success(val apkFile: File) : CompilationResult
+    /** @param artifacts every produced APK / app bundle, [apkFile] first. */
+    data class Success(val apkFile: File, val artifacts: List<File> = listOf(apkFile)) : CompilationResult
     data class Failure(val errors: List<CompilationError>, val step: CompilationStep) : CompilationResult
 }
 
 typealias ProgressCallback = (step: CompilationStep, progress: Float) -> Unit
 typealias LogCallback = (message: String, severity: ErrorSeverity) -> Unit
 
+/**
+ * One build, from a project ZIP to APK files: unpack, check, run Gradle, copy
+ * the results out. Only one build may run at a time (see BuildJobManager).
+ */
 @Singleton
 class CompilationPipeline @Inject constructor(
     @ApplicationContext private val context: Context,
     private val projectExtractor: ProjectExtractor,
     private val projectAnalyzer: ProjectAnalyzer,
     private val gradleCompiler: GradleCompiler,
-    private val resourceCompiler: ResourceCompiler,
-    private val sourceCompiler: SourceCompiler,
-    private val dexCompiler: DexCompiler,
-    private val apkPackager: ApkPackager,
-    private val apkAligner: ApkAligner,
-    private val apkSigner: ApkSigner,
-    private val registry: ToolchainRegistry,
+    private val installer: ToolchainInstaller,
     private val performanceHintHelper: PerformanceHintHelper
 ) {
-    fun isToolchainReady(): Boolean = registry.isAllInstalled()
+    fun isToolchainReady(): Boolean = installer.isReady()
 
+    /** Where each project key keeps its sources and build outputs. */
+    private val workRoot: File get() = File(context.filesDir, "work")
+
+    /**
+     * @param artifactsDir the produced files are copied here (it is created).
+     * @param userOutputDir also copy the main APK here, if the request asks for it.
+     */
     suspend fun compile(
         zipPath: String,
-        outputDir: File,
-        incrementalFileNames: Boolean = true,
+        artifactsDir: File,
+        userOutputDir: File? = null,
+        incrementalFileNames: Boolean = false,
         overrides: GradleCompiler.VersionOverrides = GradleCompiler.VersionOverrides(),
+        request: BuildRequest = BuildRequest(),
         onProgress: ProgressCallback,
         onLog: LogCallback
     ): CompilationResult = withContext(Dispatchers.Default) {
-        // Tee every pipeline log line to logcat (tag ACBuild) + the persistent
-        // last_compile.log, then forward to the in-app UI callback. This is the
-        // single place the whole compile is captured for on-device debugging.
-        BuildDiagnostics.beginSession(context, "Compile pipeline: ${File(zipPath).name}")
-        val onLog: LogCallback = { message, severity ->
+        BuildDiagnostics.beginSession(context, "Build: ${File(zipPath).name}")
+        val log: LogCallback = { message, severity ->
             when (severity) {
                 ErrorSeverity.ERROR -> Log.e(BuildDiagnostics.TAG, message)
                 ErrorSeverity.WARNING -> Log.w(BuildDiagnostics.TAG, message)
@@ -70,240 +67,189 @@ class CompilationPipeline @Inject constructor(
             BuildDiagnostics.append(context, "[$severity] $message")
             onLog(message, severity)
         }
+        request.problem()?.let { return@withContext fail(log, "Request", it, CompilationStep.EXTRACTING) }
 
-        val toolchainDir = registry.toolchainDir
-        val buildDir = File(outputDir, "build").apply {
-            if (exists()) deleteRecursively()
-            mkdirs()
-        }
-        val androidJarPath = registry.getAndroidJar().absolutePath
-
-        // Start performance hint session for big.LITTLE optimization
+        // Without a key the build gets a work folder of its own (named after the
+        // job's folder), so one project's outputs can never be returned for another.
+        val key = request.projectKey
+            ?: ("job-" + BuildRequest.keyFor(File(zipPath).absoluteFile.parentFile?.name ?: "x").take(48))
+        val workDir = File(workRoot, key)
+        val sourceDir = File(workDir, "src")
         val startTime = System.nanoTime()
         performanceHintHelper.beginCompilationSession()
-
-        // Step 1: Extract
-        onProgress(CompilationStep.EXTRACTING, 0f)
-        onLog("Extracting project...", ErrorSeverity.INFO)
-        val projectDir = try {
-            projectExtractor.extract(zipPath, buildDir)
-        } catch (e: Exception) {
-            ErrorLog.error("Build", "extracting the project failed", e)
-            onLog("Failed to extract ZIP: ${e.message}", ErrorSeverity.ERROR)
-            return@withContext CompilationResult.Failure(
-                listOf(CompilationError("Extract", ErrorSeverity.ERROR, "Failed to extract ZIP: ${e.message}")),
-                CompilationStep.EXTRACTING
-            )
-        }
-        onLog("Project extracted to: ${projectDir.name}", ErrorSeverity.INFO)
-        onProgress(CompilationStep.EXTRACTING, 1f)
-
-        // Step 2: Analyze project type
-        val projectInfo = projectAnalyzer.analyze(projectDir)
-        onLog("Project type: ${projectInfo.type.name}", ErrorSeverity.INFO)
-        onLog("Package: ${projectInfo.packageName ?: "unknown"}", ErrorSeverity.INFO)
-        onLog("Source files: ${projectInfo.sourceFiles.size}", ErrorSeverity.INFO)
-
-        // Route to appropriate compilation mode
-        val result = when (projectInfo.type) {
-            ProjectAnalyzer.ProjectType.GRADLE_PROJECT -> {
-                onLog("Using Gradle build system (full project with dependencies)", ErrorSeverity.INFO)
-                compileWithGradle(projectDir, outputDir, projectInfo, overrides, onProgress, onLog)
+        try {
+            // Unpack. The sources are replaced; the build outputs next to them are kept.
+            onProgress(CompilationStep.EXTRACTING, 0f)
+            log("Unpacking the project...", ErrorSeverity.INFO)
+            val projectDir = try {
+                sourceDir.deleteRecursively()
+                sourceDir.mkdirs()
+                projectExtractor.extract(zipPath, sourceDir)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                ErrorLog.error("Build", "unpacking the project failed", e)
+                return@withContext fail(log, "Extract", "Could not unpack the ZIP: ${e.message}",
+                    CompilationStep.EXTRACTING)
             }
-            ProjectAnalyzer.ProjectType.SIMPLE_PROJECT -> {
-                if (!registry.isAllInstalled()) {
-                    onLog("Toolchain components not fully installed", ErrorSeverity.ERROR)
-                    return@withContext CompilationResult.Failure(
-                        listOf(CompilationError("Setup", ErrorSeverity.ERROR,
-                            "Toolchain components not fully installed. Go to Components tab to download.")),
-                        CompilationStep.EXTRACTING
-                    )
+            File(workDir, ".last-used").writeText(System.currentTimeMillis().toString())
+            onProgress(CompilationStep.EXTRACTING, 1f)
+
+            val projectInfo = projectAnalyzer.analyze(projectDir)
+            log("Source files: ${projectInfo.sourceFiles.size}", ErrorSeverity.INFO)
+            if (projectInfo.type != ProjectAnalyzer.ProjectType.GRADLE_PROJECT) {
+                return@withContext fail(log, "Analyze",
+                    "This ZIP is not a Gradle project. It needs settings.gradle(.kts) and build.gradle(.kts) " +
+                        "at its top level (or inside one top-level folder).", CompilationStep.EXTRACTING)
+            }
+
+            val result = runGradle(projectDir, File(workDir, "out"), projectInfo, overrides, request, onProgress, log)
+            when (result) {
+                is StepResult.Failure -> {
+                    log("BUILD FAILED with ${result.errors.size} error(s)", ErrorSeverity.ERROR)
+                    CompilationResult.Failure(result.errors, CompilationStep.GRADLE_BUILD)
                 }
-                onLog("Using direct compilation (simple project, no external deps)", ErrorSeverity.INFO)
-                compileSimple(projectDir, outputDir, buildDir, toolchainDir, androidJarPath,
-                    incrementalFileNames, onProgress, onLog)
+                is StepResult.Success -> {
+                    onProgress(CompilationStep.SIGNING, 1f)
+                    val copies = copyArtifacts(result.outputs, artifactsDir)
+                    val main = copies.first()
+                    if (request.publishToUserOutput) publishToUser(main, userOutputDir, incrementalFileNames, log)
+                    copies.forEach { log("Output: ${it.name} (${it.length() / 1024} KB)", ErrorSeverity.INFO) }
+                    CompilationResult.Success(main, copies)
+                }
             }
-            ProjectAnalyzer.ProjectType.UNKNOWN -> {
-                onLog("Could not determine project structure", ErrorSeverity.ERROR)
-                return@withContext CompilationResult.Failure(
-                    listOf(CompilationError("Analyze", ErrorSeverity.ERROR,
-                        "Could not determine project structure. Expected AndroidManifest.xml and source files, " +
-                        "or a Gradle project with build.gradle.kts/settings.gradle.kts.")),
-                    CompilationStep.EXTRACTING
-                )
-            }
+        } finally {
+            performanceHintHelper.reportActualDuration(System.nanoTime() - startTime)
+            performanceHintHelper.endSession()
+            pruneWorkspaces(keep = key)
         }
-
-        // Report actual compilation duration for performance hints
-        val duration = System.nanoTime() - startTime
-        performanceHintHelper.reportActualDuration(duration)
-        performanceHintHelper.endSession()
-
-        result
     }
 
-    private suspend fun compileWithGradle(
+    private fun fail(log: LogCallback, step: String, message: String, at: CompilationStep): CompilationResult.Failure {
+        log(message, ErrorSeverity.ERROR)
+        return CompilationResult.Failure(listOf(CompilationError(step, ErrorSeverity.ERROR, message)), at)
+    }
+
+    private suspend fun runGradle(
         projectDir: File,
-        outputDir: File,
+        outDir: File,
         projectInfo: ProjectAnalyzer.ProjectInfo,
         overrides: GradleCompiler.VersionOverrides,
+        request: BuildRequest,
         onProgress: ProgressCallback,
         onLog: LogCallback
-    ): CompilationResult {
+    ): StepResult {
         onProgress(CompilationStep.GRADLE_BUILD, 0.02f)
-        onLog("Starting Gradle build...", ErrorSeverity.INFO)
-
-        // Drive the progress bar from Gradle's LIVE task output. gradleCompiler streams
-        // each "> Task :…" line (and Configure/Downloading) to onLog as the build runs,
-        // so we advance a MONOTONIC 0..0.97 estimate from the task count (asymptotic —
-        // Gradle never prints a task total up front) and snap to known milestones
-        // (resources → kotlin compile → java-res → dex → package → assemble), which also
-        // moves the step LABEL through the real phases. Previously this passed the raw
-        // onLog and a fixed 0f, so the bar sat EMPTY for the whole (minutes-long) build
-        // then jumped straight to full — exactly the "empty bar" the user saw.
+        // Gradle prints no task total up front, so the bar follows the task
+        // count (never reaching the end) and jumps forward at known milestones.
         var tasksSeen = 0
-        var lastP = 0.02f
-        var curStep = CompilationStep.GRADLE_BUILD
-        val progressOnLog: LogCallback = { message, severity ->
-            val t = message.trimStart()
-            if (t.startsWith("> Task")) tasksSeen++
-            val milestone = gradleMilestone(t)
-            if (milestone != null) curStep = milestone.first
+        var lastProgress = 0.02f
+        var step = CompilationStep.GRADLE_BUILD
+        val progressLog: LogCallback = { message, severity ->
+            val line = message.trimStart()
+            if (line.startsWith("> Task")) tasksSeen++
+            val milestone = gradleMilestone(line)
+            if (milestone != null) step = milestone.first
             val byCount = 0.05f + 0.85f * (tasksSeen.toFloat() / (tasksSeen + 14f))
-            val p = maxOf(lastP, milestone?.second ?: 0f, byCount).coerceAtMost(0.97f)
-            if (p > lastP || milestone != null) {
-                lastP = p
-                onProgress(curStep, p)
+            val progress = maxOf(lastProgress, milestone?.second ?: 0f, byCount).coerceAtMost(0.97f)
+            if (progress > lastProgress || milestone != null) {
+                lastProgress = progress
+                onProgress(step, progress)
             }
             onLog(message, severity)
         }
+        return gradleCompiler.compile(projectDir, outDir.apply { mkdirs() }, projectInfo, progressLog, overrides, request)
+    }
 
-        val result = gradleCompiler.compile(projectDir, outputDir, projectInfo, progressOnLog, overrides)
+    /** Maps a Gradle task line to a step and a fraction of the bar. Matches any variant name. */
+    private fun gradleMilestone(line: String): Pair<CompilationStep, Float>? {
+        if (line.contains("BUILD SUCCESSFUL")) return CompilationStep.SIGNING to 0.99f
+        if (line.startsWith("> Configure project")) return CompilationStep.GRADLE_BUILD to 0.05f
+        if (!line.startsWith("> Task")) return null
+        val task = line.removePrefix("> Task").trim().substringBefore(' ').substringAfterLast(':')
+        return when {
+            task.startsWith("assemble") || task.startsWith("bundle") -> CompilationStep.SIGNING to 0.97f
+            task.startsWith("package") && !task.endsWith("Resources") -> CompilationStep.PACKAGING to 0.90f
+            task.startsWith("minify") -> CompilationStep.DEXING to 0.84f
+            task.startsWith("dexBuilder") || task.startsWith("mergeDex") || task.startsWith("mergeProjectDex") ||
+                task.startsWith("mergeExtDex") || task.startsWith("mergeLibDex") -> CompilationStep.DEXING to 0.80f
+            task.endsWith("JavaRes") || task.endsWith("JavaResource") -> CompilationStep.COMPILING_SOURCES to 0.68f
+            task.startsWith("compile") && task.endsWith("JavaWithJavac") -> CompilationStep.COMPILING_SOURCES to 0.60f
+            (task.startsWith("compile") && task.endsWith("Kotlin")) || task.startsWith("kapt") ||
+                task.startsWith("ksp") -> CompilationStep.COMPILING_SOURCES to 0.50f
+            task.startsWith("merge") && task.endsWith("Resources") -> CompilationStep.COMPILING_RESOURCES to 0.32f
+            task.startsWith("process") && task.endsWith("Resources") -> CompilationStep.COMPILING_RESOURCES to 0.34f
+            task.startsWith("process") && task.endsWith("Manifest") -> CompilationStep.COMPILING_RESOURCES to 0.28f
+            task.startsWith("pre") && task.endsWith("Build") -> CompilationStep.GRADLE_BUILD to 0.10f
+            else -> null
+        }
+    }
 
-        return when (result) {
-            is StepResult.Success -> {
-                onProgress(CompilationStep.SIGNING, 1f)
-                val apkFile = result.outputs.first()
-                onLog("BUILD SUCCESSFUL: ${apkFile.name} (${apkFile.length() / 1024} KB)", ErrorSeverity.INFO)
-                CompilationResult.Success(apkFile)
+    private fun copyArtifacts(outputs: List<File>, artifactsDir: File): List<File> {
+        artifactsDir.mkdirs()
+        val used = HashSet<String>()
+        return outputs.map { source ->
+            var name = source.name
+            if (!used.add(name)) {
+                // Two modules can both produce "app-debug.apk": keep both, told apart by module.
+                val module = source.path.substringBefore("/outputs/").substringAfterLast('/')
+                name = "${module}-${source.name}"
+                var n = 2
+                while (!used.add(name)) name = "${module}-${n++}-${source.name}"
             }
-            is StepResult.Failure -> {
-                onLog("GRADLE BUILD FAILED with ${result.errors.size} error(s)", ErrorSeverity.ERROR)
-                CompilationResult.Failure(result.errors, CompilationStep.COMPILING_SOURCES)
-            }
+            File(artifactsDir, name).also { source.copyTo(it, overwrite = true) }
         }
     }
 
     /**
-     * Maps a Gradle "> Task :…" line (or "BUILD SUCCESSFUL") to a (step, fraction) so the
-     * progress bar + label track the real build phase. The compiler always runs
-     * assembleDebug, so only debug task names are matched. Returns null for lines that
-     * aren't progress milestones (the caller still advances the bar by task count).
+     * Copies the APK where the user can reach it: always the app's own output
+     * folder (used by Install), plus the folder chosen in Settings when it can
+     * be written.
      */
-    private fun gradleMilestone(line: String): Pair<CompilationStep, Float>? = when {
-        line.contains("BUILD SUCCESSFUL") -> CompilationStep.SIGNING to 0.99f
-        line.startsWith("> Configure project") -> CompilationStep.GRADLE_BUILD to 0.05f
-        !line.startsWith("> Task") -> null
-        line.contains("assembleDebug") -> CompilationStep.SIGNING to 0.97f
-        line.contains("packageDebug") -> CompilationStep.PACKAGING to 0.90f
-        line.contains("DexBuilderDebug") || line.contains("dexBuilderDebug") ||
-            line.contains("mergeDexDebug") || line.contains("mergeProjectDexDebug") ||
-            line.contains("mergeExtDexDebug") -> CompilationStep.DEXING to 0.80f
-        line.contains("processDebugJavaRes") || line.contains("mergeDebugJavaResource") ->
-            CompilationStep.COMPILING_SOURCES to 0.68f
-        line.contains("compileDebugJavaWithJavac") -> CompilationStep.COMPILING_SOURCES to 0.60f
-        line.contains("compileDebugKotlin") || line.contains("kaptDebug") ||
-            line.contains("kspDebug") -> CompilationStep.COMPILING_SOURCES to 0.50f
-        line.contains("mergeDebugResources") || line.contains("processDebugResources") ->
-            CompilationStep.COMPILING_RESOURCES to 0.32f
-        line.contains("processDebugManifest") -> CompilationStep.COMPILING_RESOURCES to 0.28f
-        line.contains("generateDebugResources") || line.contains("mergeDebugAssets") ||
-            line.contains("mapDebugSourceSetPaths") -> CompilationStep.COMPILING_RESOURCES to 0.22f
-        line.contains("preBuild") || line.contains("preDebugBuild") ||
-            line.contains("generateDebugResValues") -> CompilationStep.GRADLE_BUILD to 0.10f
-        else -> null
+    private fun publishToUser(apk: File, userDir: File?, incrementalNames: Boolean, log: LogCallback) {
+        val appDir = File(context.getExternalFilesDir(null) ?: context.filesDir, "output").apply { mkdirs() }
+        try {
+            apk.copyTo(File(appDir, apk.name), overwrite = true)
+        } catch (e: Exception) {
+            log("Could not copy the APK to ${appDir.path}: ${e.message}", ErrorSeverity.WARNING)
+        }
+        if (userDir == null || userDir.absolutePath == appDir.absolutePath) return
+        try {
+            userDir.mkdirs()
+            val target = if (incrementalNames) findNextIncrementalFile(userDir, apk.nameWithoutExtension)
+            else File(userDir, apk.name)
+            apk.copyTo(target, overwrite = true)
+            log("Saved a copy to ${target.absolutePath}", ErrorSeverity.INFO)
+        } catch (e: Exception) {
+            log("Could not save a copy to ${userDir.absolutePath} (${e.message}). " +
+                "The APK is still available through Install.", ErrorSeverity.WARNING)
+        }
     }
 
-    private suspend fun compileSimple(
-        projectDir: File,
-        outputDir: File,
-        buildDir: File,
-        toolchainDir: File,
-        androidJarPath: String,
-        incrementalFileNames: Boolean,
-        onProgress: ProgressCallback,
-        onLog: LogCallback
-    ): CompilationResult {
-        val context = CompilationContext(
-            projectDir = projectDir,
-            outputDir = outputDir,
-            buildDir = buildDir,
-            toolchainDir = toolchainDir,
-            androidJarPath = androidJarPath,
-            incrementalFileNames = incrementalFileNames
-        )
-
-        // Resource compilation
-        onProgress(CompilationStep.COMPILING_RESOURCES, 0f)
-        onLog("Compiling resources with AAPT2...", ErrorSeverity.INFO)
-        val resourceResult = resourceCompiler.compile(context)
-        if (resourceResult is StepResult.Failure) {
-            return CompilationResult.Failure(resourceResult.errors, CompilationStep.COMPILING_RESOURCES)
+    /**
+     * Keeps disk use bounded: build folders of projects not built for
+     * [MAX_AGE_DAYS] days are removed, and only the [MAX_WORKSPACES] most
+     * recently used are kept. These hold copies of sources and build outputs
+     * only; finished APKs are stored elsewhere.
+     */
+    private fun pruneWorkspaces(keep: String) {
+        try {
+            val now = System.currentTimeMillis()
+            val all = workRoot.listFiles { f -> f.isDirectory }?.map { dir ->
+                dir to (File(dir, ".last-used").takeIf { it.exists() }?.readText()?.toLongOrNull() ?: dir.lastModified())
+            }?.sortedByDescending { it.second } ?: return
+            all.forEachIndexed { index, (dir, lastUsed) ->
+                val old = now - lastUsed > MAX_AGE_DAYS * 86_400_000L
+                if (dir.name != keep && (old || index >= MAX_WORKSPACES)) dir.deleteRecursively()
+            }
+        } catch (e: Exception) {
+            Log.w(BuildDiagnostics.TAG, "pruning build folders failed", e)
         }
-        onProgress(CompilationStep.COMPILING_RESOURCES, 1f)
+    }
 
-        // Source compilation
-        onProgress(CompilationStep.COMPILING_SOURCES, 0f)
-        onLog("Compiling source files...", ErrorSeverity.INFO)
-        val sourceResult = sourceCompiler.compile(context)
-        if (sourceResult is StepResult.Failure) {
-            return CompilationResult.Failure(sourceResult.errors, CompilationStep.COMPILING_SOURCES)
-        }
-        onProgress(CompilationStep.COMPILING_SOURCES, 1f)
-
-        // DEX
-        onProgress(CompilationStep.DEXING, 0f)
-        onLog("Converting to DEX format...", ErrorSeverity.INFO)
-        val dexResult = dexCompiler.compile(context)
-        if (dexResult is StepResult.Failure) {
-            return CompilationResult.Failure(dexResult.errors, CompilationStep.DEXING)
-        }
-        onProgress(CompilationStep.DEXING, 1f)
-
-        // Package
-        onProgress(CompilationStep.PACKAGING, 0f)
-        onLog("Packaging APK...", ErrorSeverity.INFO)
-        val packageResult = apkPackager.packageApk(context)
-        if (packageResult is StepResult.Failure) {
-            return CompilationResult.Failure(packageResult.errors, CompilationStep.PACKAGING)
-        }
-        onProgress(CompilationStep.PACKAGING, 1f)
-
-        // Align
-        onProgress(CompilationStep.ALIGNING, 0f)
-        onLog("Aligning APK...", ErrorSeverity.INFO)
-        val alignResult = apkAligner.align(context)
-        if (alignResult is StepResult.Failure) {
-            return CompilationResult.Failure(alignResult.errors, CompilationStep.ALIGNING)
-        }
-        onProgress(CompilationStep.ALIGNING, 1f)
-
-        // Sign
-        onProgress(CompilationStep.SIGNING, 0f)
-        onLog("Signing APK...", ErrorSeverity.INFO)
-        val signResult = apkSigner.sign(context)
-        if (signResult is StepResult.Failure) {
-            return CompilationResult.Failure(signResult.errors, CompilationStep.SIGNING)
-        }
-        onProgress(CompilationStep.SIGNING, 1f)
-
-        val apkFile = (signResult as StepResult.Success).outputs.first()
-        onLog("Build complete: ${apkFile.name} (${apkFile.length() / 1024} KB)", ErrorSeverity.INFO)
-
-        // Clean up build intermediates
-        try { buildDir.deleteRecursively() } catch (_: Exception) {}
-
-        return CompilationResult.Success(apkFile)
+    companion object {
+        private const val MAX_WORKSPACES = 6
+        private const val MAX_AGE_DAYS = 21
     }
 }
 
