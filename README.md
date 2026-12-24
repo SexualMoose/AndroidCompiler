@@ -1,53 +1,51 @@
 # AndroidCompiler
 
-On-device Android APK compiler: an Android app that builds Gradle-based Android projects directly
-on a phone or tablet, with no PC, by bundling the OpenJDK 17 launcher and AAPT2 in its APK and
-downloading the rest of the toolchain at runtime. No root and no Termux install required.
+An Android app that builds Gradle-based Android projects on the phone or tablet itself: pick a
+project ZIP, get an installable APK (Android Package). No computer, no root, no Termux app. It can
+also act as a build node that builds projects for another app on the same device.
 
-**Status:** **broken for new installs.** Termux replaced `openjdk-17` 17.0.19 with 17.0.20 (the
-pinned 17.0.19 `.deb` returned 404 when checked on 2026-10-10), so a fresh install cannot finish
-first-run setup. Devices that already downloaded 17.0.19 still work. Otherwise maintenance-only:
-**v1.1.11 (versionCode 13)**, which adds FleetReporter crash, freeze and error reports (below); the
-on-device Gradle (`assembleDebug`) path is the one that has been exercised. No tests, no CI.
-Details and the fix steps: [PROJECT-DOCUMENTATION.md](PROJECT-DOCUMENTATION.md).
+**Version 1.2 (source version 1.2.0).** Android 9 or later. The app contains only a small program
+launcher. Java, AAPT2 (Android Asset Packaging Tool 2) and the Gradle wrapper are downloaded at first
+use (about 100 MB), and Android platforms 28 to 37 when a project needs them.
+
+Full documentation, including known issues: [PROJECT-DOCUMENTATION.md](PROJECT-DOCUMENTATION.md).
 
 ## Quickstart
 
-Requirements: JDK 21, Android SDK platform 35. Target device: arm64-v8a or x86_64 running
-Android 12+ (API 31+). `minSdk` is 28, but Android 9–11 has not
-been tested (see Known Issues in [PROJECT-DOCUMENTATION.md](PROJECT-DOCUMENTATION.md)).
+To build the app you need JDK (Java Development Kit) 21 and Android platform 35.
 
 ```bash
 gh repo clone SexualMoose/AndroidCompiler && cd AndroidCompiler
-chmod +x gradlew               # gradlew is committed without the executable bit (or use: sh gradlew …)
-echo "sdk.dir=/path/to/Android/sdk" > local.properties   # gitignored
-./gradlew assembleDebug        # → app/build/outputs/apk/debug/app-debug.apk
-./gradlew installDebug         # install on a connected device/emulator
+echo "sdk.dir=/path/to/Android/sdk" > local.properties   # ignored by git
+sh gradlew assembleDebug                  # app/build/outputs/apk/debug/app-debug.apk
+sh gradlew installDebug                   # install on a connected device or emulator
+sh gradlew :toolchain:testDebugUnitTest   # unit tests
 ```
 
-On the device: first launch → **Download All Components** (the Setup screen says ~250 MB;
-≈263 MB decimal) → **Compiler** tab → **Select ZIP** → **Compile** → **Install APK**.
-**Currently broken on a fresh install:** the OpenJDK download fails with HTTP 404, so the app never
-gets past the Setup screen until the JDK pin is bumped and the APK is rebuilt (see Known Issues
-in [PROJECT-DOCUMENTATION.md](PROJECT-DOCUMENTATION.md)).
+On the device: **Download All Components** on first start, then **Compiler ▸ Select ZIP ▸ Compile ▸
+Install APK**. The ZIP must hold a Gradle project; anything else is refused.
 
-## Crash and error reports (FleetReporter)
+A build runs the project's own scripts inside the app, with network access. Build only projects you
+trust.
 
-**FleetReporter 1.2** (2026-12-23): follows the app's "Crash and error log" switch (Settings > Crash and error log); off = nothing captured, queued or sent. That log stays on the phone.
+## Build node
 
-**FleetReporter 1.1** (1.1.12, versionCode 14, 2026-10-20): The freeze watchdog runs only while the app is on screen; on Android 11+ the freezes and native crashes it misses arrive from Android's exit records at the next start; reports go only to FleetGuardian signed with the fleet release key; UUIDs and MAC addresses are redacted; and each queued report is sent by exactly one process. Details: FleetGuardian `docs/fleet-reporter/README.md`.
+Another app can send a project ZIP through the content provider `com.androidcompiler.buildnode`,
+follow the build and read back the result. Only apps signed with the same key as this one, and
+FleetGuardian signed with the fleet key, are accepted. Turn it off in Settings ▸ Build node ▸ "Accept
+builds from FleetGuardian".
 
-Since 1.1.11, `app/src/main/kotlin/com/androidcompiler/fleet/FleetReporter.kt` (installed in
-`AndroidCompilerApplication.onCreate()`) reports crashes, freezes (ANR: the main thread blocked
-for more than 5 s) and the errors and warnings the app logs on purpose to FleetGuardian, the fleet
-manager app on the same phone. FleetGuardian forwards them to the Jarvis server's Reports, and a
-fatal one can start an automatic fix. Emails, tokens and other secrets are redacted before a report
-leaves the app. Without FleetGuardian 0.3.0+ on the phone, reports wait in a queue of at most 50
-and nothing else changes. Details: [PROJECT-DOCUMENTATION.md](PROJECT-DOCUMENTATION.md).
+Interface: [docs/BUILD-NODE-CONTRACT.md](docs/BUILD-NODE-CONTRACT.md). The FleetGuardian and fleet
+server sides that would use it are separate repositories and are not built yet.
+
+## Crash and error reports
+
+The app keeps a crash and error log on the phone and sends redacted reports only to FleetGuardian on
+the same phone. One switch controls both: Settings ▸ Crash and error log. Details are in
+[PROJECT-DOCUMENTATION.md](PROJECT-DOCUMENTATION.md).
 
 ## License
 
-No license has been chosen yet (no LICENSE file), so all rights are reserved by default. The
-repository and APK bundle third-party binaries under their own licenses — including OpenJDK
-launcher binaries under **GPLv2 with Classpath Exception** — see [NOTICE](NOTICE). The license
-texts and source offer those licenses require are not yet included (see NOTICE).
+[PolyForm Strict License 1.0.0](LICENSE.md). Third-party components, including the tools the app
+downloads (OpenJDK (Open Java Development Kit) is under the GNU General Public License version 2 with
+the Classpath Exception), are listed in [NOTICE](NOTICE).

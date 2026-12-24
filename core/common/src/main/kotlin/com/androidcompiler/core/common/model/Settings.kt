@@ -6,7 +6,9 @@ data class AppSettings(
     val networkTypes: Set<NetworkType> = NetworkType.entries.toSet(),
     val defaultInputFolder: String? = null,
     val defaultOutputFolder: String? = null,
-    val incrementalFileNames: Boolean = true
+    val incrementalFileNames: Boolean = true,
+    /** Whether fleet apps may send this device a project to build. */
+    val remoteBuildsEnabled: Boolean = true
 )
 
 enum class CoreType(val displayName: String) {

@@ -1,5 +1,12 @@
 package com.androidcompiler.feature.compiler.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import android.provider.DocumentsContract
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -98,10 +105,26 @@ fun CompilerScreen(
     val clipboardManager = LocalClipboardManager.current
     var advancedExpanded by remember { mutableStateOf(false) }
 
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val inputFolder by viewModel.defaultInputFolder.collectAsStateWithLifecycle()
+    val currentInputFolder by rememberUpdatedState(inputFolder)
     val zipPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
+        contract = remember { OpenZip { currentInputFolder } }
     ) { uri ->
         uri?.let { viewModel.loadProject(it) }
+    }
+    // Android 13 and later show the build's progress notification only once the user allows
+    // notifications. Asked when a build is first started; the build runs whatever the answer.
+    val notificationPermission = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { viewModel.compile() }
+    val startBuild = {
+        if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(
+                context, Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        else viewModel.compile()
     }
 
     Column(
@@ -157,6 +180,7 @@ fun CompilerScreen(
         ) {
             OutlinedButton(
                 onClick = { zipPicker.launch(arrayOf("application/zip")) },
+                enabled = state !is CompilationState.Compiling,
                 modifier = Modifier.weight(1f)
             ) {
                 Icon(Icons.Default.FolderOpen, contentDescription = null)
@@ -164,14 +188,22 @@ fun CompilerScreen(
                 Text("Select ZIP")
             }
 
-            Button(
-                onClick = { viewModel.compile() },
-                enabled = state is CompilationState.ProjectLoaded || state is CompilationState.Failed,
-                modifier = Modifier.weight(1f)
-            ) {
-                Icon(Icons.Default.PlayArrow, contentDescription = null)
-                Spacer(Modifier.width(spacing.small))
-                Text("Compile")
+            if (state is CompilationState.Compiling) {
+                OutlinedButton(onClick = { viewModel.cancel() }, modifier = Modifier.weight(1f)) {
+                    Icon(Icons.Default.Clear, contentDescription = null)
+                    Spacer(Modifier.width(spacing.small))
+                    Text("Cancel")
+                }
+            } else {
+                Button(
+                    onClick = startBuild,
+                    enabled = state !is CompilationState.Idle,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.PlayArrow, contentDescription = null)
+                    Spacer(Modifier.width(spacing.small))
+                    Text(if (state is CompilationState.Complete) "Build again" else "Compile")
+                }
             }
         }
 
@@ -209,8 +241,10 @@ fun CompilerScreen(
             Spacer(Modifier.height(spacing.small))
             FilledTonalButton(
                 onClick = {
-                    val prompt = viewModel.generateClaudePrompt()
-                    clipboardManager.setText(AnnotatedString(prompt))
+                    scope.launch {
+                        clipboardManager.setText(AnnotatedString(viewModel.generateClaudePrompt()))
+                        Toast.makeText(context, "Prompt copied", Toast.LENGTH_SHORT).show()
+                    }
                 },
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -292,7 +326,7 @@ fun CompilerScreen(
                         }
                         Spacer(Modifier.height(spacing.small))
                         Text(
-                            "JDK: 17 (bundled)",
+                            "JDK: 17",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -325,8 +359,7 @@ fun CompilerScreen(
                     )
                     Row {
                         IconButton(onClick = {
-                            val logText = logEntries.joinToString("\n") { it.message }
-                            clipboardManager.setText(AnnotatedString(logText))
+                            clipboardManager.setText(AnnotatedString(viewModel.logText()))
                         }) {
                             Icon(Icons.Default.ContentCopy, contentDescription = "Copy log")
                         }
@@ -443,5 +476,25 @@ private fun VersionOverrideRow(
                 }
             }
         }
+    }
+}
+
+
+/** The ZIP picker, opened in the default input folder when Settings has one. */
+private class OpenZip(private val folder: () -> String?) : ActivityResultContracts.OpenDocument() {
+    override fun createIntent(context: Context, input: Array<String>): Intent {
+        val intent = super.createIntent(context, input)
+        try {
+            folder()?.takeIf { it.startsWith("content://") }?.let { stored ->
+                val tree = Uri.parse(stored)
+                intent.putExtra(
+                    DocumentsContract.EXTRA_INITIAL_URI,
+                    DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+                )
+            }
+        } catch (_: Exception) {
+            // Not a folder Android can open the picker in; the picker opens where it last was.
+        }
+        return intent
     }
 }

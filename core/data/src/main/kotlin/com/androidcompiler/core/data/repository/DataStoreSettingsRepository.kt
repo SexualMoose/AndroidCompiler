@@ -32,6 +32,7 @@ class DataStoreSettingsRepository @Inject constructor(
         val DEFAULT_INPUT_FOLDER = stringPreferencesKey("default_input_folder")
         val DEFAULT_OUTPUT_FOLDER = stringPreferencesKey("default_output_folder")
         val INCREMENTAL_FILE_NAMES = booleanPreferencesKey("incremental_file_names")
+        val REMOTE_BUILDS = booleanPreferencesKey("remote_builds_enabled")
     }
 
     override val settings: Flow<AppSettings> = context.dataStore.data.map { prefs ->
@@ -43,7 +44,8 @@ class DataStoreSettingsRepository @Inject constructor(
                 ?: NetworkType.entries.toSet(),
             defaultInputFolder = prefs[Keys.DEFAULT_INPUT_FOLDER],
             defaultOutputFolder = prefs[Keys.DEFAULT_OUTPUT_FOLDER],
-            incrementalFileNames = prefs[Keys.INCREMENTAL_FILE_NAMES] ?: true
+            incrementalFileNames = prefs[Keys.INCREMENTAL_FILE_NAMES] ?: true,
+            remoteBuildsEnabled = prefs[Keys.REMOTE_BUILDS] ?: true
         )
     }
 
@@ -75,5 +77,9 @@ class DataStoreSettingsRepository @Inject constructor(
 
     override suspend fun setIncrementalFileNames(enabled: Boolean) {
         context.dataStore.edit { it[Keys.INCREMENTAL_FILE_NAMES] = enabled }
+    }
+
+    override suspend fun setRemoteBuildsEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.REMOTE_BUILDS] = enabled }
     }
 }

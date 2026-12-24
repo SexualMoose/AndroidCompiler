@@ -29,8 +29,8 @@ class MainViewModel @Inject constructor(
             initialValue = ThemeMode.OLED
         )
 
-    val needsSetup: Boolean
-        get() = !toolchainRegistry.isAllInstalled()
+    /** Read once: the start screen must not change while the app is open. */
+    val needsSetup: Boolean = !toolchainRegistry.isAllInstalled()
 
     fun initPerformanceHints(manager: PerformanceHintManager?) {
         performanceHintHelper.init(manager)

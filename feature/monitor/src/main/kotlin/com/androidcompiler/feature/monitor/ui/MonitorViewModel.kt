@@ -5,6 +5,9 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.TrafficStats
+import java.io.File
+import android.system.OsConstants
+import android.system.Os
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.androidcompiler.core.common.model.CpuUsage
@@ -55,16 +58,50 @@ class MonitorViewModel @Inject constructor(
 
     private suspend fun monitorCpu() = withContext(Dispatchers.IO) {
         var prevCpuData = readCpuData()
+        var prevOwnTicks = readOwnTicks()
+        var prevTime = System.nanoTime()
+        val ticksPerSecond = try { Os.sysconf(OsConstants._SC_CLK_TCK) } catch (_: Exception) { 100L }
+        val cores = Runtime.getRuntime().availableProcessors()
         while (true) {
             delay(1000)
             val currentCpuData = readCpuData()
-            val overall = calculateCpuPercent(prevCpuData.first, currentCpuData.first)
-            val perCore = prevCpuData.second.zip(currentCpuData.second).map { (prev, curr) ->
-                calculateCpuPercent(prev, curr)
+            if (currentCpuData.first[1] > 0) {
+                val overall = calculateCpuPercent(prevCpuData.first, currentCpuData.first)
+                val perCore = prevCpuData.second.zip(currentCpuData.second).map { (prev, curr) ->
+                    calculateCpuPercent(prev, curr)
+                }
+                _cpuUsage.value = CpuUsage(overall, perCore)
+            } else {
+                // Android does not let an app read the whole device's processor
+                // use (/proc/stat is closed). Show this app's own use instead,
+                // which includes the build it is running.
+                val ticks = readOwnTicks()
+                val now = System.nanoTime()
+                val seconds = (now - prevTime) / 1e9
+                val percent = if (seconds > 0) {
+                    ((ticks - prevOwnTicks) / (ticksPerSecond * seconds * cores) * 100).toFloat().coerceIn(0f, 100f)
+                } else 0f
+                _cpuUsage.value = CpuUsage(percent, emptyList())
+                prevOwnTicks = ticks
+                prevTime = now
             }
-            _cpuUsage.value = CpuUsage(overall, perCore)
             prevCpuData = currentCpuData
         }
+    }
+
+    /** Processor time used so far by this app's processes (the build tools included), in clock ticks. */
+    private fun readOwnTicks(): Long {
+        var total = 0L
+        File("/proc").listFiles { f -> f.isDirectory && f.name.all(Char::isDigit) }?.forEach { dir ->
+            try {
+                // "pid (name) state ppid ... utime stime": the name may hold spaces, so cut after ")".
+                val fields = File(dir, "stat").readText().substringAfterLast(')').trim().split(' ')
+                total += (fields.getOrNull(11)?.toLongOrNull() ?: 0L) + (fields.getOrNull(12)?.toLongOrNull() ?: 0L)
+            } catch (_: Exception) {
+                // Another app's process, or one that just ended.
+            }
+        }
+        return total
     }
 
     private fun readCpuData(): Pair<LongArray, List<LongArray>> {

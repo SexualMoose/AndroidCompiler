@@ -1,5 +1,8 @@
 package com.androidcompiler.feature.settings.ui
 
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
@@ -15,19 +18,16 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Article
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Update
-import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material3.Button
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -40,11 +40,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.androidcompiler.core.common.model.CoreType
-import com.androidcompiler.core.common.model.NetworkType
 import com.androidcompiler.core.common.model.ThemeMode
 import com.androidcompiler.core.ui.theme.LocalSpacing
 
@@ -58,21 +57,21 @@ fun SettingsScreen(
     val isApplyingUpdates by viewModel.isApplyingUpdates.collectAsStateWithLifecycle()
     val updateMessage by viewModel.updateMessage.collectAsStateWithLifecycle()
     val updateResults by viewModel.updateResults.collectAsStateWithLifecycle()
-    val hasDebugKeystore by viewModel.hasDebugKeystore.collectAsStateWithLifecycle()
-    val keystoreMessage by viewModel.keystoreMessage.collectAsStateWithLifecycle()
+    val backgroundAllowed by viewModel.backgroundBuildsAllowed.collectAsStateWithLifecycle()
+    val context = LocalContext.current
     val spacing = LocalSpacing.current
 
     val inputFolderPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree()
-    ) { uri -> uri?.let { viewModel.setDefaultInputFolder(it.toString()) } }
+    ) { uri -> uri?.let { viewModel.setDefaultInputFolder(it) } }
 
     val outputFolderPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree()
-    ) { uri -> uri?.let { viewModel.setDefaultOutputFolder(it.toString()) } }
+    ) { uri -> uri?.let { viewModel.setDefaultOutputFolder(it) } }
 
-    val keystorePicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri -> uri?.let { viewModel.importKeystore(it, "android") } }
+    val batterySettings = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { viewModel.refreshBackgroundBuilds() }
 
     Column(
         modifier = Modifier
@@ -111,41 +110,62 @@ fun SettingsScreen(
 
         Spacer(Modifier.height(spacing.medium))
 
-        // Performance Section
-        SettingsSection(title = "Performance") {
-            Text("Core Types", style = MaterialTheme.typography.bodyLarge)
-            Spacer(Modifier.height(spacing.small))
-            Row {
-                CoreType.entries.forEach { type ->
-                    FilterChip(
-                        selected = type in settings.coreTypes,
-                        onClick = {
-                            val newSet = settings.coreTypes.toMutableSet()
-                            if (type in newSet) newSet.remove(type) else newSet.add(type)
-                            if (newSet.isNotEmpty()) viewModel.setCoreTypes(newSet)
-                        },
-                        label = { Text(type.displayName) },
-                        modifier = Modifier.padding(end = spacing.small)
+        // Build node Section
+        SettingsSection(title = "Build node") {
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Accept builds from FleetGuardian", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        "FleetGuardian can send a project to this device, have it built here and " +
+                            "collect the result. Off: this device refuses them.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+                Switch(
+                    checked = settings.remoteBuildsEnabled,
+                    onCheckedChange = { viewModel.setRemoteBuildsEnabled(it) }
+                )
+            }
+            Spacer(Modifier.height(spacing.medium))
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Builds while the app is closed", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        if (backgroundAllowed) "Allowed"
+                        else "Not allowed yet. Android can pause or refuse a build that arrives while " +
+                            "this app is closed until battery optimisation is turned off for it.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (backgroundAllowed) {
+                    Icon(
+                        Icons.Default.CheckCircle,
+                        contentDescription = "Allowed",
+                        tint = MaterialTheme.colorScheme.tertiary
+                    )
+                } else {
+                    Button(onClick = {
+                        try {
+                            batterySettings.launch(
+                                Intent(
+                                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                    Uri.parse("package:${context.packageName}")
+                                )
+                            )
+                        } catch (_: Exception) {
+                            batterySettings.launch(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                        }
+                    }) { Text("Allow") }
                 }
             }
             Spacer(Modifier.height(spacing.medium))
-            Text("Network Types", style = MaterialTheme.typography.bodyLarge)
-            Spacer(Modifier.height(spacing.small))
-            Row {
-                NetworkType.entries.forEach { type ->
-                    FilterChip(
-                        selected = type in settings.networkTypes,
-                        onClick = {
-                            val newSet = settings.networkTypes.toMutableSet()
-                            if (type in newSet) newSet.remove(type) else newSet.add(type)
-                            if (newSet.isNotEmpty()) viewModel.setNetworkTypes(newSet)
-                        },
-                        label = { Text(type.displayName) },
-                        modifier = Modifier.padding(end = spacing.small)
-                    )
-                }
-            }
+            Text(
+                viewModel.deviceSummary,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
 
         Spacer(Modifier.height(spacing.medium))
@@ -192,56 +212,16 @@ fun SettingsScreen(
         Spacer(Modifier.height(spacing.medium))
 
         // Signing Section
-        SettingsSection(title = "APK Signing") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    Icons.Default.Key,
-                    contentDescription = null,
-                    tint = if (hasDebugKeystore) MaterialTheme.colorScheme.tertiary
-                           else MaterialTheme.colorScheme.onSurfaceVariant
-                )
+        SettingsSection(title = "APK signing") {
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.Key, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary)
                 Spacer(Modifier.width(spacing.small))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Debug Keystore", style = MaterialTheme.typography.bodyLarge)
-                    Text(
-                        if (hasDebugKeystore) "Ready (RSA 2048-bit)" else "Not created",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                if (!hasDebugKeystore) {
-                    Button(onClick = { viewModel.generateDebugKeystore() }) {
-                        Icon(Icons.Default.Add, contentDescription = null)
-                        Spacer(Modifier.width(4.dp))
-                        Text("Create")
-                    }
-                } else {
-                    Icon(
-                        Icons.Default.CheckCircle,
-                        contentDescription = "Ready",
-                        tint = MaterialTheme.colorScheme.tertiary
-                    )
-                }
-            }
-            Spacer(Modifier.height(spacing.medium))
-            OutlinedButton(
-                onClick = { keystorePicker.launch(arrayOf("application/octet-stream", "*/*")) },
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Icon(Icons.Default.Upload, contentDescription = null)
-                Spacer(Modifier.width(spacing.small))
-                Text("Import Custom Keystore")
-            }
-            keystoreMessage?.let { msg ->
-                Spacer(Modifier.height(spacing.small))
                 Text(
-                    text = msg,
+                    "Debug builds are signed by Gradle with this device's own debug key, the same " +
+                        "key every time. Release builds are signed only when the project sets up " +
+                        "signing itself; otherwise they come out unsigned.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (msg.startsWith("Failed")) MaterialTheme.colorScheme.error
-                           else MaterialTheme.colorScheme.tertiary
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
@@ -347,7 +327,7 @@ fun SettingsScreen(
 
         // About Section
         SettingsSection(title = "About") {
-            Text("AndroidCompiler v1.0.0", style = MaterialTheme.typography.bodyLarge)
+            Text("Android Compiler ${viewModel.versionName}", style = MaterialTheme.typography.bodyLarge)
             Text(
                 "On-device Android project compilation",
                 style = MaterialTheme.typography.bodySmall,

@@ -25,6 +25,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,8 +51,8 @@ fun SetupScreen(
     val installedCount = components.count { it.second is ComponentStatus.Installed }
     val totalSize = components.sumOf { it.first.sizeBytes }
 
-    if (allInstalled) {
-        onSetupComplete()
+    LaunchedEffect(allInstalled) {
+        if (allInstalled && components.isNotEmpty()) onSetupComplete()
     }
 
     Column(

@@ -7,6 +7,16 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Keeps the processor running during a build that started with the screen off. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Lets the user exempt the app from battery optimisation, which Android requires
+         before a build requested by another app may start while this app is in the background. -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+
+    <!-- Held only by apps signed with the same key as this one (the fleet key). -->
+    <permission
+        android:name="com.androidcompiler.permission.BUILD_NODE"
+        android:protectionLevel="signature" />
 
     <!-- Package visibility for FleetGuardian's health endpoint: crash / freeze / error reports
          (dev hub contract section 6, FleetReporter.kt). -->
@@ -16,7 +26,7 @@
 
     <application
         android:name=".AndroidCompilerApplication"
-        android:allowBackup="true"
+        android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:supportsRtl="true"
@@ -36,7 +46,27 @@
         <service
             android:name="com.androidcompiler.feature.compiler.service.CompilationService"
             android:foregroundServiceType="specialUse"
-            android:exported="false" />
+            android:exported="false">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Compiles an Android project the user or their own fleet app submitted; a build runs for minutes and must not be paused." />
+        </service>
+
+        <!-- Build node: other fleet apps submit a project ZIP and collect the APK.
+             Exported so they can reach it; every call checks the caller's signing
+             certificate in code (BuildNodeProvider.callerAllowed). -->
+        <provider
+            android:name=".fleet.BuildNodeProvider"
+            android:authorities="${applicationId}.buildnode"
+            android:exported="true"
+            android:grantUriPermissions="false" />
+
+        <!-- A fleet app binds to this while its job runs, which keeps this app
+             awake and running even when it is not on screen. -->
+        <service
+            android:name=".fleet.BuildNodeKeepAliveService"
+            android:exported="true"
+            android:permission="com.androidcompiler.permission.BUILD_NODE" />
 
         <provider
             android:name="androidx.core.content.FileProvider"
