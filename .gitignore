@@ -26,3 +26,5 @@ release/
 *.keystore
 !gradle/wrapper/gradle-wrapper.jar
 build-logic/convention/build/
+# Results fetched by tools/buildnode.py
+buildnode-out/

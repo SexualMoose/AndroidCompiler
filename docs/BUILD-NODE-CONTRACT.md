@@ -319,6 +319,10 @@ Run this off the main thread.
 Only on a debuggable build of AndroidCompiler; a release build refuses the shell. Replace `<id>` with
 the identifier that `create` returned.
 
+`tools/buildnode.py` wraps these steps: `python3 tools/buildnode.py <device> build project.zip <key>
+assembleDebug` uploads, starts, waits, checks each returned file against its SHA-256 and saves the packages and the log
+to `buildnode-out/<device>/<key>/`.
+
 ```bash
 URI=content://com.androidcompiler.buildnode
 
