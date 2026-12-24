@@ -48,8 +48,10 @@ Only Gradle projects are supported. Any other ZIP is refused with a message sayi
 
 To build the app itself:
 
-- **JDK (Java Development Kit) 21.** `build-logic/convention` asks for a version 21 toolchain and
-  nothing downloads one automatically. App modules compile to Java 17 bytecode.
+- **JDK (Java Development Kit) 17.** `build-logic/convention` asks for a version 17 toolchain and
+  nothing downloads one automatically; the app modules compile to Java 17 bytecode too. Gradle may
+  itself run on a newer Java as long as a Java 17 is installed where Gradle can find it. The fleet
+  server builds with Java 17, which is why the build logic no longer asks for 21.
 - **Gradle 8.11.1** through the committed wrapper.
 - **Android Gradle Plugin 8.7.3**, **Kotlin 2.1.0**, **Kotlin Symbol Processing 2.1.0-1.0.29**
   (`gradle/libs.versions.toml`).
@@ -130,7 +132,7 @@ that was `openjdk-17` 17.0.21.1, `openjdk-21` 21.0.13.1 and `aapt2` 16.0.0.4-4.
 gh repo clone SexualMoose/AndroidCompiler
 cd AndroidCompiler
 
-# 2. Install Java 21 and the Android platform 35. Point local.properties
+# 2. Install Java 17 and the Android platform 35. Point local.properties
 #    (ignored by git) at your Android SDK if ANDROID_HOME is not set:
 echo "sdk.dir=/path/to/Android/sdk" > local.properties
 
